@@ -248,6 +248,8 @@ enum RailDrop {
 }
 
 struct IconArgs<'a> {
+    /// Home: RustCord's logo (see `home_button.rs`).
+    home: bool,
     selected: bool,
     unread: bool,
     mentions: u32,
@@ -257,7 +259,7 @@ struct IconArgs<'a> {
     voice: bool,
 }
 
-/// Discord's grey tile behind Home, Favourites and icon-less servers.
+/// Discord's grey tile behind Favourites and icon-less servers (Home has its own, see `home_button.rs`).
 fn rail_tile() -> Color32 {
     crate::style::rgba(150, 150, 160, 51)
 }
@@ -338,15 +340,14 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
     if !drawn {
         super::dock::scaled(ui, rest, icon_rect, |ui| {
+            if a.home {
+                super::home_button::paint(ui, t, rest, icon_rect.width() / rest.width(), hot);
+                return;
+            }
             super::fill_squircle(ui.painter(), rest, if hot { t.accent } else { rail_tile() });
             let color = if hot { Color32::WHITE } else { t.text_normal };
             if a.url.is_some() {
                 // Still loading: just the tile.
-            } else if a.label == icon::MESSAGE {
-                // Home: Discord's logo.
-                let c = color;
-                let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
-                egui::Image::new(super::brand_icons::discord_logo(rgb)).paint_at(ui, Rect::from_center_size(rest.center(), vec2(24.0, 24.0)));
             } else {
                 // Icon-font glyphs (private use area) for things like Favourites.
                 let is_glyph = a.label.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
@@ -783,11 +784,12 @@ impl RustCord {
                     ui,
                     &t,
                     IconArgs {
+                        home: true,
                         selected: self.current_guild.is_none() && self.discover.is_none(),
                         unread: false,
                         mentions: home_badge,
                         url: None,
-                        label: icon::MESSAGE,
+                        label: "",
                         voice: false,
                     },
                 );
@@ -802,6 +804,7 @@ impl RustCord {
                         ui,
                         &t,
                         IconArgs {
+                            home: false,
                             selected: false,
                             unread: false,
                             mentions: self.store.mentions(id),
@@ -829,6 +832,7 @@ impl RustCord {
                         ui,
                         &t,
                         IconArgs {
+                            home: false,
                             selected: self.current_guild == Some(crate::app::FAVORITES),
                             unread: favs.iter().any(|c| self.store.is_unread(*c)),
                             mentions: favs.iter().map(|c| self.store.mentions(*c)).sum(),
@@ -888,6 +892,7 @@ impl RustCord {
                                 ui,
                                 &t,
                                 IconArgs {
+                                    home: false,
                                     selected: self.current_guild == Some(*g),
                                     unread: shown && self.store.guild_unread(*g),
                                     mentions,
@@ -962,6 +967,7 @@ impl RustCord {
                                 ui,
                                 &t,
                                 IconArgs {
+                                    home: false,
                                     selected: self.current_guild == Some(*g),
                                     unread: shown && self.store.guild_unread(*g),
                                     mentions,
@@ -1173,6 +1179,7 @@ impl RustCord {
                             ui,
                             &t,
                             IconArgs {
+                                home: false,
                                 selected: self.current_guild == Some(*g),
                                 unread: self.store.guild_unread(*g),
                                 mentions,
@@ -1412,7 +1419,8 @@ impl RustCord {
         }
         let banner_shown = banner.as_ref().map_or(0.0, |_| super::guild_pages::banner_visibility(scroll_y));
         let glass = if banner.is_some() { (scroll_y / 14.67).clamp(0.0, 1.0) } else { 1.0 };
-        let guild_badge = real_guild.and_then(|g| self.store.guilds.get(&g)).and_then(|g| super::guild_badge(&g.guild));
+        let badge_traits = real_guild.and_then(|g| self.store.guilds.get(&g)).map(|g| super::guild_badge::Traits::of(&g.guild));
+        let guild_badge = badge_traits.and_then(|b| b.badge());
         let header = TopBottomPanel::top("sidebar_header")
             .exact_height(48.0)
             .show_separator_line(false)
@@ -1472,8 +1480,14 @@ impl RustCord {
                         }
                         let fg = if banner_shown > 0.0 { Color32::WHITE } else { t.header_primary };
                         let shadow = Color32::from_black_alpha((150.0 * banner_shown) as u8);
-                        if let Some(badge) = guild_badge {
-                            super::paint_guild_badge(ui.painter(), pos2(r.left() + 18.0, r.center().y), badge);
+                        if let (Some(badge), Some(traits)) = (guild_badge, badge_traits) {
+                            let at = pos2(r.left() + 18.0, r.center().y);
+                            super::guild_badge::paint(ui.painter(), &t, at, badge, banner_shown > 0.5);
+                            // Discord's tooltip on the badge (below it).
+                            let spot = Rect::from_center_size(at, vec2(super::guild_badge::SIZE, super::guild_badge::SIZE));
+                            if b.hovered() && ui.ctx().pointer_hover_pos().is_some_and(|p| spot.contains(p)) {
+                                super::guild_badge::tooltip_below(ui, spot, &t, &traits, badge);
+                            }
                         }
                         let painter = ui.painter_at(r.with_max_x(r.right() - 24.0));
                         let name_pos = pos2(r.left() + 8.0 + badge_w, r.center().y);

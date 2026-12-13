@@ -139,11 +139,21 @@ impl Gradient {
     /// the gradient line runs through the centre, long enough that the
     /// corners get the end colours; colours mix in sRGB).
     pub fn color_at(&self, p: egui::Pos2, area: egui::Rect) -> Color32 {
-        let Some(first) = self.stops.first() else { return Color32::BLACK };
+        let (dir, len) = self.axis(area);
+        self.color_along(0.5 + (p - area.center()).dot(dir) / len)
+    }
+
+    /// The gradient line's direction in `area`, and its length (CSS's: the
+    /// far corners land on its ends). Worked out once for many points.
+    pub fn axis(&self, area: egui::Rect) -> (egui::Vec2, f32) {
         let a = self.angle.to_radians();
-        let dir = egui::vec2(a.sin(), -a.cos());
         let len = (area.width() * a.sin()).abs() + (area.height() * a.cos()).abs();
-        let t = 0.5 + (p - area.center()).dot(dir) / len.max(1.0);
+        (egui::vec2(a.sin(), -a.cos()), len.max(1.0))
+    }
+
+    /// The colour `t` of the way along the gradient line (0–1).
+    pub fn color_along(&self, t: f32) -> Color32 {
+        let Some(first) = self.stops.first() else { return Color32::BLACK };
         if t <= first.1 {
             return first.0;
         }
@@ -263,7 +273,7 @@ pub(crate) fn hsl_of(c: Color32) -> (f32, f32, f32) {
 }
 
 /// Relative luminance (chroma.js `luminance()`).
-fn luminance(c: Color32) -> f32 {
+pub fn luminance(c: Color32) -> f32 {
     let lin = |v: u8| {
         let v = v as f32 / 255.0;
         if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -566,13 +576,7 @@ impl Theme {
     /// grey (`amount` 1 = as they are, 0 = no colour). Pictures, role colours
     /// and other people's content are left alone, as in Discord.
     pub fn saturated(mut self, amount: f32) -> Self {
-        let k = amount.clamp(0.0, 1.0);
-        let f = |c: &mut Color32| {
-            let [r, g, b, a] = c.to_srgba_unmultiplied();
-            let grey = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-            let mix = |v: u8| (grey + (v as f32 - grey) * k).round() as u8;
-            *c = Color32::from_rgba_unmultiplied(mix(r), mix(g), mix(b), a);
-        };
+        let f = |c: &mut Color32| *c = desaturate(*c, amount);
         for c in [
             &mut self.bg_primary,
             &mut self.bg_secondary,
@@ -634,6 +638,21 @@ impl Theme {
         }
         let darkest = *colors.iter().min_by(|a, b| luminance(**a).total_cmp(&luminance(**b))).unwrap_or(&colors[0]);
         let lightest = *colors.iter().max_by(|a, b| luminance(**a).total_cmp(&luminance(**b))).unwrap_or(&colors[0]);
+        self.client_theme_toward(colors, darkest, lightest, angle, base_mix)
+    }
+
+    /// The RGB colour choice (`rgb.rs`): a client theme whose colours go
+    /// round the wheel, its surfaces and text tinted by `lead` (the accent
+    /// of the moment). The darkest of turning colours would hand the tint
+    /// from one hue to another in a jump.
+    pub fn with_turning_theme(self, colors: &[Color32], lead: Color32, angle: f32, base_mix: f32) -> Self {
+        if colors.is_empty() {
+            return self;
+        }
+        self.client_theme_toward(colors, lead, lead, angle, base_mix)
+    }
+
+    fn client_theme_toward(self, colors: &[Color32], darkest: Color32, lightest: Color32, angle: f32, base_mix: f32) -> Self {
         let h = 100.0 - base_mix;
         let light = self.light;
         let mut t = if light {
@@ -711,7 +730,7 @@ impl Theme {
         v.faint_bg_color = self.bg_secondary_alt;
         v.code_bg_color = self.bg_secondary_alt;
         v.hyperlink_color = self.text_link;
-        v.selection.bg_fill = self.accent.gamma_multiply(0.7);
+        accent_visuals(&mut v, self.accent);
         v.selection.stroke = Stroke::new(1.0_f32,self.header_primary);
 
         v.widgets.noninteractive.bg_fill = self.bg_secondary;
@@ -728,8 +747,6 @@ impl Theme {
         v.widgets.hovered.fg_stroke = Stroke::new(1.5_f32,self.interactive_hover);
         v.widgets.hovered.bg_stroke = Stroke::NONE;
 
-        v.widgets.active.bg_fill = self.accent;
-        v.widgets.active.weak_bg_fill = self.accent;
         v.widgets.active.fg_stroke = Stroke::new(1.5_f32,self.header_primary);
 
         v.widgets.open.weak_bg_fill = self.bg_secondary_alt;
@@ -741,6 +758,30 @@ impl Theme {
         // For widgets drawn without a theme at hand (the dropdowns' rows).
         ctx.data_mut(|d| d.insert_temp(crate::ui::select::theme_id(), self.clone()));
     }
+
+    /// Only the accent's share of [`Theme::apply`], for an accent that
+    /// changes by itself (the RGB colour choice): the rest stays as it is.
+    pub fn apply_accent(&self, ctx: &egui::Context) {
+        ctx.style_mut(|s| accent_visuals(&mut s.visuals, self.accent));
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(crate::ui::select::theme_id(), || self.clone()).accent = self.accent);
+    }
+}
+
+/// `c` pulled toward grey for Accessibility → Saturation (`amount` 1 = as it
+/// is, 0 = grey).
+pub fn desaturate(c: Color32, amount: f32) -> Color32 {
+    let k = amount.clamp(0.0, 1.0);
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    let grey = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    let mix = |v: u8| (grey + (v as f32 - grey) * k).round() as u8;
+    Color32::from_rgba_unmultiplied(mix(r), mix(g), mix(b), a)
+}
+
+/// The accent's share of egui's visuals (selected text, pressed widgets).
+fn accent_visuals(v: &mut Visuals, accent: Color32) {
+    v.selection.bg_fill = accent.gamma_multiply(0.7);
+    v.widgets.active.bg_fill = accent;
+    v.widgets.active.weak_bg_fill = accent;
 }
 
 /// A system font file, memory-mapped: the ~20 MB of fonts (Yu Gothic alone

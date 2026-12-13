@@ -3142,8 +3142,9 @@ impl RustCord {
                                     }
                                 });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                save |= ui.add(Button::new(bold(crate::i18n::tr("Save")).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                                cancel |= ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                                ui.spacing_mut().item_spacing.x = 16.0;
+                                save |= super::button::Button::primary("Save").show(ui, &t).clicked();
+                                cancel |= super::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked();
                             });
                         });
                     });

@@ -16,6 +16,7 @@ pub mod follow;
 pub mod voice_status;
 pub mod guild_pages;
 pub mod boosts;
+pub mod button;
 pub mod interactions;
 mod login;
 mod members;
@@ -36,6 +37,9 @@ mod profile_theme;
 mod server;
 mod server_settings;
 pub mod tag_badges;
+pub mod guild_badge;
+mod home_button;
+pub use guild_badge::GuildBadge;
 pub mod tag_adopt;
 mod settings;
 mod settings_icons;
@@ -49,6 +53,7 @@ pub mod voice_menu;
 pub mod soundboard;
 pub mod badges;
 pub mod invite;
+pub mod invite_card;
 mod store;
 pub mod switch_accounts;
 pub mod moderation;
@@ -942,13 +947,15 @@ fn overlay_color(t: &crate::style::Theme, s: Surface) -> Color32 {
     crate::style::rgba(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// The theme's gradient rendered once for the window's shape (256 px wide;
-/// linear filtering keeps it smooth), reused by every surface until the
-/// theme or the window's proportions change.
+/// The theme's gradient rendered once for the window's shape, reused by every
+/// surface until the theme or the window's proportions change. 64 px wide:
+/// a gradient is straight lines between its stops, which linear filtering
+/// draws back exactly (only a stop's corner softens, within half a texel),
+/// and RGB's turning one is drawn again on every step.
 fn gradient_texture(ctx: &egui::Context, g: &crate::style::Gradient) -> egui::TextureId {
     use std::hash::{Hash, Hasher};
     let screen = ctx.screen_rect();
-    let w = 256usize;
+    let w = 64usize;
     let h = ((w as f32 * screen.height() / screen.width().max(1.0)).round() as usize).clamp(32, 512);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for (c, p) in &g.stops {
@@ -965,11 +972,13 @@ fn gradient_texture(ctx: &egui::Context, g: &crate::style::Gradient) -> egui::Te
         }
     }
     // Sample in a box of the window's proportions (the angle depends on them).
+    // (RGB's turning gradient is drawn again every frame it moves.)
     let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
+    let (dir, len) = g.axis(area);
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
-            pixels.push(g.color_at(pos2(x as f32 + 0.5, y as f32 + 0.5), area));
+            pixels.push(g.color_along(0.5 + (pos2(x as f32 + 0.5, y as f32 + 0.5) - area.center()).dot(dir) / len));
         }
     }
     let image = egui::ColorImage { size: [w, h], pixels };
@@ -1374,7 +1383,22 @@ pub fn note_media(ui: &Ui, resp: &egui::Response, image: &str, link: &str) {
     }
 }
 
-/// The message menu is opening: it gets the picture right-clicked just now, if any.
+/// Where a right-clicked link in a message's text waits for the message menu.
+const MENU_LINK_CLICK: &str = "menu_link_click";
+const MENU_LINK: &str = "menu_link";
+
+/// A right-click landed on this link in a message's text: remember it for
+/// the message menu's Copy Link / Open Link (which opens it in the browser,
+/// even a Discord link a click would follow in RustCord).
+pub fn note_link(ui: &Ui, resp: &egui::Response, link: &str) {
+    if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(resp.rect) {
+        let frame = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(MENU_LINK_CLICK), (link.to_string(), frame)));
+    }
+}
+
+/// The message menu is opening: it gets the picture or link right-clicked
+/// just now, if any.
 pub fn claim_menu_media(ctx: &egui::Context) {
     let frame = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
@@ -1383,7 +1407,17 @@ pub fn claim_menu_media(ctx: &egui::Context) {
             Some((image, link, _)) => d.insert_temp(egui::Id::new(MENU_MEDIA), (image, link)),
             None => d.remove::<(String, String)>(egui::Id::new(MENU_MEDIA)),
         }
+        let click = d.remove_temp::<(String, u64)>(egui::Id::new(MENU_LINK_CLICK));
+        match click.filter(|c| c.1 + 1 >= frame) {
+            Some((link, _)) => d.insert_temp(egui::Id::new(MENU_LINK), link),
+            None => d.remove::<String>(egui::Id::new(MENU_LINK)),
+        }
     });
+}
+
+/// The open message menu's link in the text, if it was opened on one.
+pub fn menu_link(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp(egui::Id::new(MENU_LINK)))
 }
 
 /// The open message menu's picture: (file, link).
@@ -1483,55 +1517,6 @@ pub fn fade_shape(shape: egui::Shape, alpha: f32) -> egui::Shape {
         }
         other => other,
     }
-}
-
-/// The badge Discord puts before a server's name (its "flower star").
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum GuildBadge {
-    Verified,
-    Partnered,
-    /// A Community server; `boosted` gets Discord's pink badge.
-    Community { boosted: bool },
-}
-
-pub fn guild_badge(g: &discord::model::Guild) -> Option<GuildBadge> {
-    let has = |f: &str| g.features.as_ref().is_some_and(|fs| fs.iter().any(|x| x == f));
-    if has("VERIFIED") {
-        Some(GuildBadge::Verified)
-    } else if has("PARTNERED") {
-        Some(GuildBadge::Partnered)
-    } else if has("COMMUNITY") {
-        Some(GuildBadge::Community { boosted: g.premium_tier.unwrap_or(0) >= 1 })
-    } else {
-        None
-    }
-}
-
-/// Discord's 18 px flower star (ten rounded points) with the badge's icon.
-pub fn paint_guild_badge(p: &egui::Painter, c: egui::Pos2, badge: GuildBadge) {
-    let (top, bottom, glyph, fg) = match badge {
-        GuildBadge::Verified => (Color32::from_rgb(35, 165, 90), Color32::from_rgb(35, 165, 90), icon::CHECK, Color32::WHITE),
-        GuildBadge::Partnered => (Color32::from_rgb(88, 101, 242), Color32::from_rgb(88, 101, 242), "\u{E716}", Color32::WHITE),
-        GuildBadge::Community { boosted: true } => (Color32::from_rgb(201, 121, 242), Color32::from_rgb(245, 144, 190), "\u{E80F}", Color32::WHITE),
-        GuildBadge::Community { boosted: false } => (Color32::WHITE, Color32::WHITE, "\u{E80F}", Color32::from_rgb(78, 80, 88)),
-    };
-    let mut mesh = egui::Mesh::default();
-    let color_at = |y: f32| top.lerp_to_gamma(bottom, ((y - (c.y - 9.0)) / 18.0).clamp(0.0, 1.0));
-    mesh.colored_vertex(c, color_at(c.y));
-    let n = 80u32;
-    for i in 0..n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        // Ten points every 36°, a dip straight up (Discord's path: radius
-        // 8 at the points, 6.77 between, in a 16 px box).
-        let r = 7.385 - 0.615 * (10.0 * (a + std::f32::consts::FRAC_PI_2)).cos();
-        let q = c + vec2(a.cos(), a.sin()) * (r * 18.0 / 16.0);
-        mesh.colored_vertex(q, color_at(q.y));
-    }
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-    }
-    p.add(egui::Shape::mesh(mesh));
-    p.text(c, Align2::CENTER_CENTER, glyph, icon_font(10.0), fg);
 }
 
 /// For floating areas pinned by their bottom edge above what opens them.

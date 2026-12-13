@@ -85,6 +85,10 @@ pub enum Command {
     /// "Add a Server": create one or join one by invite (with a solved
     /// captcha when Discord asked for one). Answered as `Event::AddServer`.
     AddServer { request: crate::features::AddServerRequest, captcha: Option<discord::model::CaptchaAnswer> },
+    /// Look up the invite under `key` (`invites::lookup_path`), once, for a
+    /// message's card (`card`: not sent while the route is held) or a
+    /// clicked link. Answered as `Event::InviteLookedUp`.
+    LookupInvite { key: String, path: String, card: bool },
     /// An invite to a channel: expiry in seconds (0 = never), uses (0 = no
     /// limit), and "Invite a Guest" (temporary membership).
     CreateInvite { channel: Id, max_age: u32, max_uses: u32, temporary: bool },
@@ -260,7 +264,10 @@ pub enum Event {
     SendCaptcha { msg: Box<discord::model::OutgoingMessage>, challenge: crate::captcha_view::Challenge },
     /// "Add a Server" answered: the server's ID, or why not (with the
     /// captcha Discord wants solved first, if that's why).
-    AddServer { request: crate::features::AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge> },
+    /// `code`: Discord's error code, when it refused.
+    AddServer { request: crate::features::AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64> },
+    /// What looking up an invite came to.
+    InviteLookedUp { key: String, answer: crate::invites::Answer },
     /// The Spotify controller: what your Spotify is doing (and your devices
     /// when nothing is playing).
     SpotifyPlayer(Result<(Option<discord::spotify::Player>, Vec<discord::spotify::Device>), String>),
@@ -1039,15 +1046,42 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     use crate::features::AddServerRequest as R;
+                    // Discord's error code, and the error as text.
+                    let refused = |e| (discord::http::ApiError::code_of(&e), format!("{e:#}"));
                     let result = match &request {
-                        R::Create(body) => http.create_guild(body, captcha.as_ref()).await,
-                        R::Join { code, input, session } => http.join_invite(code, input, session.as_deref(), captcha.as_ref()).await,
+                        R::Create(body) => http.create_guild(body, captcha.as_ref()).await.map_err(refused),
+                        R::Join { code, input, session } => http.join_invite(code, input, session.as_deref(), captcha.as_ref()).await.map_err(refused),
+                        R::Accept { key, session, instance, context } => {
+                            let context: Vec<(&str, serde_json::Value)> = context.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                            let id = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse().ok()).map(Id);
+                            // The server joined, or (a group DM's invite) the channel.
+                            http.accept_invite(crate::invites::base_code(key), session.as_deref(), instance.as_deref(), &context, captcha.as_ref())
+                                .await
+                                .map_err(refused)
+                                .and_then(|v| id(&v["guild"]["id"]).or_else(|| id(&v["guild_id"])).or_else(|| id(&v["channel"]["id"])).ok_or((None, "Discord didn't say what was joined".to_string())))
+                        }
                     };
-                    let result = result.map_err(|e| format!("{e:#}"));
+                    let code = result.as_ref().err().and_then(|(code, _)| *code);
+                    let result = result.map_err(|(_, e)| e);
                     let captcha = result.as_ref().err().and_then(|e| crate::captcha_view::Challenge::from_error(e));
                     // Discord's own words, without "Discord returned 400:".
                     let result = result.map_err(|e| e.split_once(": ").filter(|(head, _)| head.starts_with("Discord returned")).map_or(e.clone(), |(_, why)| why.to_string()));
-                    em.emit(Event::AddServer { request, result, captcha });
+                    em.emit(Event::AddServer { request, result, captcha, code });
+                });
+            }
+            Command::LookupInvite { key, path, card } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    use crate::invites::Answer;
+                    let answer = match http.lookup_invite(&path, card).await {
+                        Ok(discord::http::InviteLookup::Answered { status, body }) => {
+                            let retry_after = body["retry_after"].as_f64();
+                            Answer::Status { status, body, retry_after }
+                        }
+                        Ok(discord::http::InviteLookup::Held(_)) => Answer::Held,
+                        Err(e) => Answer::Failed(format!("{e:#}")),
+                    };
+                    em.emit(Event::InviteLookedUp { key, answer });
                 });
             }
             Command::CreateInvite { channel, max_age, max_uses, temporary } => {

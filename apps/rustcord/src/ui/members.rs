@@ -313,8 +313,7 @@ impl RustCord {
                                 ui.label(RichText::new(icon::THREADS).font(icon_font(16.0)).color(t.interactive_normal));
                                 ui.label(bold(crate::i18n::tr("Threads")).size(16.0).color(t.header_primary));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let b = egui::Button::new(bold(crate::i18n::tr("Create")).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(64.0, 28.0));
-                                    create = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                                    create = super::button::Button::primary("Create").size(super::button::Size::Sm).show(ui, &t).clicked();
                                 });
                             });
                         });

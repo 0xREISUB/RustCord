@@ -296,6 +296,52 @@ pub fn invite_code(input: &str) -> Option<String> {
     ok.then(|| code.to_string())
 }
 
+/// What a lookup for a message's invite card came to.
+#[derive(Debug)]
+pub enum InviteLookup {
+    /// Discord's answer, whatever its status (429 included).
+    Answered { status: u16, body: Value },
+    /// Not sent: its route (or the whole API) is held after a 429, for this
+    /// long. Discord web's resolver doesn't send one then either
+    /// (`failImmediatelyWhenRateLimited`).
+    Held(Duration),
+}
+
+/// `{"a":1,"b":2}` with the keys in this order, as JavaScript's
+/// `JSON.stringify` writes an object (a field it would leave out, being
+/// `undefined`, is left out of `fields`).
+pub fn ordered_json(fields: &[(&str, Value)]) -> String {
+    let mut out = String::from("{");
+    for (k, v) in fields {
+        if out.len() > 1 {
+            out.push(',');
+        }
+        out.push_str(&Value::from(*k).to_string());
+        out.push(':');
+        out.push_str(&v.to_string());
+    }
+    out.push('}');
+    out
+}
+
+/// The lookup Discord web sends for an invite in a message (its
+/// `resolveInvite`): the code, then the event, channel and message the link
+/// named. `None` unless `code` is only the characters a code is made of.
+pub fn invite_lookup_path(code: &str, event: Option<Id>, channel: Option<Id>, message: Option<Id>) -> Option<String> {
+    let ok = !code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !ok {
+        return None;
+    }
+    let mut path = format!("/invites/{code}?with_counts=true&with_expiration=true");
+    for (name, id) in [("guild_scheduled_event_id", event), ("target_channel_id", channel), ("target_message_id", message)] {
+        if let Some(id) = id {
+            path.push_str(&format!("&{name}={id}"));
+        }
+    }
+    path.push_str("&with_permissions=true");
+    Some(path)
+}
+
 /// A snowflake sent as a JSON string.
 fn id_field(v: &Value) -> Option<Id> {
     v.as_str()?.parse().ok().map(Id)
@@ -1499,6 +1545,51 @@ impl Http {
         Ok(guild)
     }
 
+    /// Look an invite up (`path` from [`invite_lookup_path`]), once: the
+    /// caller paces and retries the way Discord web's resolver does. For a
+    /// message's card (`card`) it isn't sent at all while its route is held
+    /// after a 429, as web's isn't (`failImmediatelyWhenRateLimited`); a
+    /// clicked link's waits its turn. A 429's body says how long the route is
+    /// held (`retry_after`, seconds).
+    pub async fn lookup_invite(&self, path: &str, card: bool) -> Result<InviteLookup> {
+        let route = ratelimit::route_key(&Method::GET, path);
+        if card {
+            if let Err(wait) = ratelimit::try_acquire(&route) {
+                return Ok(InviteLookup::Held(wait));
+            }
+        } else {
+            ratelimit::acquire(&route).await;
+        }
+        let (status, mut body) = self.request_raw(Method::GET, path, None, &[]).await?;
+        if let Some(answer) = body.as_object_mut().filter(|a| status == 429 && !a.contains_key("retry_after")) {
+            answer.insert("retry_after".into(), json!(ratelimit::held(&route).as_secs_f64()));
+        }
+        Ok(InviteLookup::Answered { status, body })
+    }
+
+    /// Accept an invite the way Discord web does from a message's invite
+    /// card or its invite window: `POST /invites/{code}` with the gateway
+    /// session (and the card's `invite_instance_id`) in the body, and where
+    /// the click came from (`context`, Discord's field order) as
+    /// `X-Context-Properties`. Returns Discord's answer: the invite, with
+    /// its `guild` and `channel`.
+    pub async fn accept_invite(&self, code: &str, session: Option<&str>, instance: Option<&str>, context: &[(&str, Value)], captcha: Option<&crate::model::CaptchaAnswer>) -> Result<Value> {
+        let code = invite_code(code).ok_or_else(|| anyhow!("That isn't an invite."))?;
+        let mut extra = vec![("X-Context-Properties", {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(ordered_json(context))
+        })];
+        extra.extend(captcha_headers(captcha));
+        let mut body = serde_json::Map::new();
+        if let Some(s) = session {
+            body.insert("session_id".into(), s.into());
+        }
+        if let Some(i) = instance {
+            body.insert("invite_instance_id".into(), i.into());
+        }
+        self.request_with(Method::POST, &format!("/invites/{code}"), Some(Value::Object(body)), &extra).await
+    }
+
     pub async fn set_pinned(&self, channel: Id, id: Id, pinned: bool) -> Result<()> {
         let path = format!("/channels/{channel}/pins/{id}");
         let method = if pinned { Method::PUT } else { Method::DELETE };
@@ -1850,6 +1941,24 @@ mod tests {
     fn leave_group_path_formats_silent_flag() {
         assert_eq!(leave_group_path(Id(42), false), "/channels/42?silent=false");
         assert_eq!(leave_group_path(Id(42), true), "/channels/42?silent=true");
+    }
+
+    #[test]
+    fn invite_lookups_are_web_shaped() {
+        assert_eq!(invite_lookup_path("rust", None, None, None).as_deref(), Some("/invites/rust?with_counts=true&with_expiration=true&with_permissions=true"));
+        assert_eq!(
+            invite_lookup_path("a-B9", Some(Id(1)), Some(Id(2)), Some(Id(3))).as_deref(),
+            Some("/invites/a-B9?with_counts=true&with_expiration=true&guild_scheduled_event_id=1&target_channel_id=2&target_message_id=3&with_permissions=true")
+        );
+        assert_eq!(invite_lookup_path("../users/@me", None, None, None), None);
+        assert_eq!(invite_lookup_path("", None, None, None), None);
+    }
+
+    #[test]
+    fn ordered_json_keeps_the_order() {
+        let s = ordered_json(&[("location", json!("Invite Button Embed")), ("location_guild_id", Value::Null), ("location_channel_id", json!("5")), ("location_channel_type", json!(1))]);
+        assert_eq!(s, r#"{"location":"Invite Button Embed","location_guild_id":null,"location_channel_id":"5","location_channel_type":1}"#);
+        assert_eq!(ordered_json(&[]), "{}");
     }
 
     #[test]

@@ -480,6 +480,8 @@ fn ready() -> Value {
             },
             {
                 "id": G_VEN.to_string(), "name": "Vencord Refugees", "icon": null, "owner_id": FERRIS.to_string(),
+                // A Community server (Discord's house badge before its name).
+                "features": ["COMMUNITY"],
                 "roles": roles_json(G_VEN),
                 "channels": [
                     chan(C_VEN_CAT, 4, "Chat", None, 0),
@@ -687,6 +689,12 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CORRO, "[[attvideo]]"),
             (CLIPPY, "<https://github.com/Vendicated/Vencord> (Vencord, the inspiration)"),
             (CORRO, "egui: https://github.com/emilk/egui"),
+            // Invite cards: a server you're not in, one you are, a voice
+            // channel's, a group DM's, and one that has expired.
+            (FERRIS, "come hang out with us https://discord.gg/crab-club"),
+            (CORRO, "our own server: discord.gg/rust-lounge"),
+            (CLIPPY, "voice tonight https://discord.com/invite/voice-nook and the group chat https://discord.gg/crab-rave"),
+            (FERRIS, "this one's old https://discord.gg/expired-invite"),
         ],
         C_GIFS => &[
             (FERRIS, "[[gifv:xT9IgG50Fb7Mi0prBC]]"),
@@ -800,6 +808,42 @@ fn demo_form(channel: Id) -> Value {
             { "type": 18, "id": 5, "label": "Pictures", "component": { "type": 19, "id": 6, "custom_id": "pictures", "min_values": 0, "max_values": 3, "required": false, "file_types": ["image"] } },
         ],
     })
+}
+
+/// What Discord would answer to looking up the demo's invites: (status, body).
+fn invite_lookup(code: &str) -> (u16, Value) {
+    let server = |id: u64, name: &str, features: Value, channel: Value, members: u64, online: u64| {
+        json!({
+            "type": 0, "code": code, "expires_at": null,
+            "guild": { "id": id.to_string(), "name": name, "icon": null, "splash": null, "banner": null, "description": null, "features": features, "verification_level": 1 },
+            "guild_id": id.to_string(), "channel": channel,
+            "inviter": user(FERRIS), "approximate_member_count": members, "approximate_presence_count": online,
+        })
+    };
+    match code {
+        "crab-club" => {
+            let mut v = server(70, "Crab Club", json!(["COMMUNITY", "DISCOVERABLE"]), json!({ "id": "71", "name": "welcome", "type": 0 }), 48_213, 5_120);
+            v["profile"] = json!({
+                "id": "70", "name": "Crab Club", "icon_hash": null, "member_count": 48_213, "online_count": 5_120,
+                "description": "A friendly place for Rustaceans: help, show-and-tell and the weekly crab rave.",
+                "brand_color_primary": "#e8590c", "tag": "CRAB", "badge_hash": null, "custom_banner_hash": null,
+                "traits": [
+                    { "emoji_name": "🦀", "label": "Rust", "position": 0 }, { "emoji_name": "🛠️", "label": "Help", "position": 1 },
+                    { "emoji_name": "🎉", "label": "Events", "position": 2 }
+                ],
+                "visibility": 1, "features": ["DISCOVERABLE"],
+            });
+            (200, v)
+        }
+        "rust-lounge" => (200, server(G_RUST, "Rust Lounge", json!([]), json!({ "id": C_GENERAL.to_string(), "name": "general", "type": 0 }), 1_024, 117)),
+        "voice-nook" => (200, server(72, "Voice Nook", json!([]), json!({ "id": "73", "name": "Lounge", "type": 2 }), 312, 40)),
+        "crab-rave" => (200, json!({
+            "type": 1, "code": code, "expires_at": null,
+            "channel": { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "icon": null, "recipients": [{ "username": "ferris" }, { "username": "corro" }] },
+            "inviter": user(CORRO), "approximate_member_count": 3,
+        })),
+        _ => (404, json!({ "message": "Unknown Invite", "code": 10006 })),
+    }
 }
 
 fn dispatch(em: &Emitter, name: &str, data: Value) {
@@ -1141,7 +1185,17 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
                 em.emit(Event::SpotifyPlayer(Ok((Some(player.clone()), Vec::new()))));
             }
-            Command::AddServer { request, .. } => em.emit(Event::AddServer { request, result: Err("Demo mode: nothing is changed on Discord.".into()), captcha: None }),
+            Command::AddServer { request, .. } => em.emit(Event::AddServer { request, result: Err("Demo mode: nothing is changed on Discord.".into()), captcha: None, code: None }),
+            // The #links channel's invites, answered here (after a moment, so
+            // the cards' loading state shows).
+            Command::LookupInvite { key, .. } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(700)).await;
+                    let (status, body) = invite_lookup(crate::invites::base_code(&key));
+                    em.emit(Event::InviteLookedUp { key, answer: crate::invites::Answer::Status { status, body, retry_after: None } });
+                });
+            }
             Command::CreateInvite { channel, .. } => em.emit(Event::Invite { channel, result: Ok("https://discord.gg/rustcord-demo".into()) }),
             Command::SendInvite { user, .. } => em.emit(Event::InviteSent { user, result: Ok(()) }),
             Command::Ignore { user, on } => em.emit(Event::Ignored { user, on, result: Ok(()) }),

@@ -2,6 +2,7 @@
 //! endpoints (see `discord::commerce`). Buying and claiming still happen on
 //! discord.com (payments and captchas), everything else is in-app.
 
+use super::button::{icon_button, Button, Look, Size};
 use super::paint_avatar;
 use crate::app::RustCord;
 use crate::backend::Command;
@@ -36,7 +37,7 @@ fn hgradient_rrect(painter: &egui::Painter, rect: Rect, r: f32, left: Color32, r
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// A flat rounded button painted at `rect`.
+/// The white button on Discord's Nitro and Orbs banners, painted at `rect`.
 fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str, fill: Color32, hover: Color32, fg: Color32) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
@@ -203,7 +204,7 @@ impl RustCord {
                     let heading = if plain { title.to_uppercase() } else { crate::i18n::trf("{title} QUEST", &[("title", &title.to_uppercase())]) };
                     ui.label(RichText::new(heading).font(bold_font(13.0)).color(t.accent_text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if icon_button(ui, &t, icon::CLOSE, Size::Sm, if plain { "Close" } else { "Close (progress so far is kept)" }).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
                         }
                     });
@@ -309,7 +310,7 @@ impl RustCord {
         let side = ((ui.available_width() - 1300.0) / 2.0).max(0.0) + 20.0;
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(side, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.quests, "Quests") {
-                if matches!(self.quests, Some(Err(_))) && ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if matches!(self.quests, Some(Err(_))) && Button::secondary("Try again").size(Size::Sm).show(ui, &t).clicked() {
                     action = Some(StoreAction::Retry(StorePage::Quests));
                 }
                 return;
@@ -433,7 +434,7 @@ impl RustCord {
         let side = ((ui.available_width() - 1080.0) / 2.0).max(24.0);
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(side, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.shop, "the Shop") {
-                if matches!(self.shop, Some(Err(_))) && ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if matches!(self.shop, Some(Err(_))) && Button::secondary("Try again").size(Size::Sm).show(ui, &t).clicked() {
                     action = Some(StoreAction::Retry(StorePage::Shop));
                 }
                 return;
@@ -487,7 +488,7 @@ impl RustCord {
                             ui.label(RichText::new(crate::i18n::tr("There's so much more")).font(bold_font(16.0)).color(t.header_primary));
                             ui.add_space(16.0);
                             let (b, _) = ui.allocate_exact_size(vec2(320.0, 40.0), Sense::hover());
-                            if button_at(ui, b, egui::Id::new("shop_all_browse"), "Shop All", t.accent, t.accent_hover(), Color32::WHITE).clicked() {
+                            if Button::primary("Shop All").show_at(ui, &t, b, egui::Id::new("shop_all_browse")).clicked() {
                                 view.tab = 1;
                             }
                         });
@@ -529,7 +530,7 @@ impl RustCord {
                         clip.text(pos2(hero.left(), hero.top() + 70.0), Align2::LEFT_CENTER, crate::i18n::tr("Introducing Discord Orbs"), bold_font(36.0), t.header_primary);
                         clip.text(pos2(hero.left(), hero.top() + 114.0), Align2::LEFT_CENTER, crate::i18n::tr("Reward Your Play. Earn through Quests. Spend in the Shop."), FontId::proportional(16.0), t.text_normal);
                         let b = Rect::from_min_size(pos2(hero.left(), hero.top() + 150.0), vec2(160.0, 40.0));
-                        if button_at(ui, b, egui::Id::new("shop_quest_home"), "Go to Quest Home", t.accent, t.accent_hover(), Color32::WHITE).clicked() {
+                        if Button::primary("Go to Quest Home").show_at(ui, &t, b, egui::Id::new("shop_quest_home")).clicked() {
                             action = Some(StoreAction::Page(StorePage::Quests));
                         }
                         paint_orb(ui, pos2(hero.right() - 110.0, hero.center().y), 86.0);
@@ -626,7 +627,7 @@ impl RustCord {
                     }
                     Some(Err(e)) => {
                         ui.label(RichText::new(crate::i18n::trf("Couldn't load your subscription: {e}", &[("e", e)])).size(14.0).color(t.text_muted));
-                        if ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if Button::secondary("Try again").size(Size::Sm).show(ui, &t).clicked() {
                             action = Some(StoreAction::Retry(StorePage::Nitro));
                         }
                     }
@@ -1113,23 +1114,23 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let quest_page = format!("https://discord.com/quests/{}", q.id);
     let cta_label = q.config.cta_config.as_ref().and_then(|c| c.button_label.clone()).unwrap_or_else(|| if q.is_video() { "Learn More".into() } else { "Play Now".into() });
     let cta_link = q.config.cta_config.as_ref().and_then(|c| c.link.clone()).or_else(|| q.config.application.link.clone()).unwrap_or_else(|| quest_page.clone());
-    if button_at(ui, left, egui::Id::new(("quest_cta", q.id.0)), &cta_label, overlay(0.16), overlay(0.24), t.header_primary).on_hover_text(crate::i18n::tr("Opens in your browser")).clicked() {
+    if Button::secondary(&cta_label).show_at(ui, t, left, egui::Id::new(("quest_cta", q.id.0))).on_hover_text(crate::i18n::tr("Opens in your browser")).clicked() {
         action = Some(StoreAction::Open(cta_link));
     }
     // Video quests play right here (accepting them first if needed).
     let watchable = q.video().is_some();
-    let (label, fill, hover) = if q.claimed() {
-        ("Claimed", overlay(0.12), overlay(0.12))
+    let (label, look) = if q.claimed() {
+        ("Claimed", Look::Secondary)
     } else if q.completed() {
-        ("Claim Reward", t.accent, t.accent_hover())
+        ("Claim Reward", Look::Primary)
     } else if watchable {
-        ("Watch Video", t.accent, t.accent_hover())
+        ("Watch Video", Look::Primary)
     } else if q.enrolled() {
-        ("Quest Accepted", overlay(0.12), overlay(0.16))
+        ("Quest Accepted", Look::Secondary)
     } else {
-        ("Accept Quest", t.accent, t.accent_hover())
+        ("Accept Quest", Look::Primary)
     };
-    let b = button_at(ui, right, egui::Id::new(("quest_main", q.id.0)), label, fill, hover, Color32::WHITE);
+    let b = Button::new(look, label).show_at(ui, t, right, egui::Id::new(("quest_main", q.id.0)));
     let b = match label {
         "Claim Reward" => b.on_hover_text(crate::i18n::tr("Claiming opens on discord.com")),
         "Watch Video" if !q.enrolled() => b.on_hover_text(crate::i18n::tr("Accepts the quest and plays the video here")),

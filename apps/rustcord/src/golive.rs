@@ -10,6 +10,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
+use crate::ui::button::{Button, Look, Size};
 use crate::style::{bold_font, icon_font, overlay, POPOUT_SHADOW, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, RichText, Rounding, Sense, Stroke, Ui};
@@ -1339,22 +1340,19 @@ impl RustCord {
                         });
                     }
                     ui.add_space(10.0);
-                    let label = crate::i18n::tr(if watching { "Watching Stream" } else { "Watch Stream" });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let b = ui.add_enabled(
-                            !watching,
-                            egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
-                                .fill(if watching { overlay(0.12) } else { t.accent })
-                                .rounding(8.0)
-                                .min_size(vec2(if offer_beside { 256.0 - 36.0 - 8.0 } else { 256.0 }, 36.0)),
-                        );
-                        watch |= b.clicked();
+                        // Discord's medium buttons: the blurple one (grey and
+                        // dimmed once watching) and a square grey one beside.
+                        let (look, label) = if watching { (Look::Secondary, "Watching Stream") } else { (Look::Primary, "Watch Stream") };
+                        let w = if offer_beside { 256.0 - Size::Md.height() - 8.0 } else { 256.0 };
+                        watch |= Button::new(look, label).icon(SCREEN).width(w).enabled(!watching).show(ui, &t).clicked();
                         if offer_beside {
                             let tip = crate::i18n::tr("Start watching multiple streams");
-                            let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                            ui.painter().rect_filled(r, 8.0, if resp.hovered() { overlay(0.24) } else { overlay(0.16) });
-                            paint_eye_plus(ui.painter(), r.center(), 20.0, t.header_primary);
+                            let (r, resp) = ui.allocate_exact_size(vec2(Size::Md.height(), Size::Md.height()), Sense::click());
+                            let (fill, edge, fg) = Look::Secondary.colors(&t, if resp.is_pointer_button_down_on() { 2 } else { usize::from(resp.hovered()) });
+                            crate::ui::button::paint(ui.painter(), r, Size::Md, fill, edge);
+                            paint_eye_plus(ui.painter(), r.center(), 20.0, fg);
                             crate::ui::a11y(&resp, egui::WidgetType::Button, tip);
                             beside |= resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked();
                         }

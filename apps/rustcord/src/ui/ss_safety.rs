@@ -1494,13 +1494,13 @@ impl RustCord {
             if let Some(id) = d.id {
                 if st.confirm_delete {
                     ui.label(RichText::new(tr("Delete this rule?")).size(14.0).color(t.text_normal));
-                    if btn(ui, t, Btn::Danger, tr("Delete"), !saving).clicked() {
+                    if btn(ui, t, Btn::Critical, tr("Delete"), !saving).clicked() {
                         acts.push(run(move |app| app.api(&tag_automod_delete(g), Method::DELETE, format!("/guilds/{g}/auto-moderation/rules/{id}"), None)));
                     }
                     if link(ui, tr("Keep"), t.text_normal).clicked() {
                         st.confirm_delete = false;
                     }
-                } else if btn(ui, t, Btn::Danger, tr("Delete Rule"), !saving).clicked() {
+                } else if btn(ui, t, Btn::Critical, tr("Delete Rule"), !saving).clicked() {
                     st.confirm_delete = true;
                 }
             }

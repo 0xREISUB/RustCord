@@ -1170,12 +1170,7 @@ impl RustCord {
                     ui.label(RichText::new(crate::i18n::tr(NOISE_TEXT)).size(14.0).color(t.text_normal));
                     ui.label(RichText::new(crate::i18n::tr("Mic Test")).font(strong.clone()).color(t.header_primary));
                     ui.horizontal(|ui| {
-                        let label = crate::i18n::tr(if testing { "Stop" } else { "Test" });
-                        let b = egui::Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary))
-                            .fill(crate::style::overlay(0.12))
-                            .rounding(8.0)
-                            .min_size(vec2(60.0, 32.0));
-                        let mut r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let mut r = crate::ui::button::Button::secondary(if testing { "Stop" } else { "Test" }).size(crate::ui::button::Size::Sm).show(ui, &t);
                         if !testing && self.voice.is_some() {
                             r = r.on_hover_text(crate::i18n::tr("You'll be muted and deafened in your voice session during Mic Testing."));
                         }

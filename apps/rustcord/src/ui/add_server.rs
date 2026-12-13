@@ -309,7 +309,13 @@ impl RustCord {
     }
 
     /// The answer to a create / join: open the server, or say why not.
-    pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>) {
+    pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64>) {
+        if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
+            // From an invite card or the invite window.
+            let key = key.clone();
+            self.invite_joined(&key, result, code);
+            return;
+        }
         match (result, captcha) {
             (Ok(guild), _) => {
                 log::info!("add server: {} {guild}", if matches!(request, AddServerRequest::Create(_)) { "created" } else { "joined" });

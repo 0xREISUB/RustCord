@@ -5,7 +5,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use eframe::egui::{self, vec2, Align2, Button, Color32, Frame, Order, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, Frame, Order, RichText, Sense};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
@@ -260,10 +260,9 @@ impl RustCord {
                 }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(0.0, 38.0)));
-                    turn_on = go.clicked();
-                    ui.add_space(8.0);
-                    if ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    turn_on = crate::ui::button::Button::primary("Turn On Camera").enabled(error.is_none()).show(ui, &t).clicked();
+                    if crate::ui::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked() {
                         close = true;
                     }
                 });

@@ -1,5 +1,6 @@
 //! The chat area: header, message list, composer and message context menu.
 
+use super::button::{Button, Look, Size};
 use super::{format_timestamp, format_unix, human_size, paint_avatar, short_time};
 use super::chat_placeholder::Placeholder;
 use crate::app::{ContextMenu, EditState, RustCord};
@@ -12,7 +13,7 @@ use crate::style::{bold, bold_font, icon, icon_font};
 use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, Message, Reaction, ReactionEmoji, User};
 use std::collections::HashMap;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Button, CentralPanel, Color32, CursorIcon, FontId, Frame, Key, Label, Layout,
+    self, pos2, vec2, Align, Align2, CentralPanel, Color32, CursorIcon, FontId, Frame, Key, Label, Layout,
     Margin, Modifiers, Order, Pos2, Rect, Response, RichText, Rounding, ScrollArea, Sense, Shape, Stroke, TextEdit,
     TopBottomPanel, Ui,
 };
@@ -24,6 +25,10 @@ pub enum UiAction {
     /// "Wave to …" in a new DM: Wumpus's wave sticker, sent as Discord's greeting.
     Wave(Id),
     OpenContext { channel: Id, msg: Id, pos: Pos2 },
+    /// An invite card's Join (under message `msg` in `channel`).
+    InviteJoin { key: String, msg: Id, channel: Id },
+    /// An invite card's Go to Server / Joined / Send a Message.
+    InviteGo(String),
     Reveal(Id, usize),
     LoadOlder(Id),
     Retry(Id),
@@ -859,20 +864,10 @@ pub(super) fn request_bar(ui: &mut Ui, t: &crate::style::Theme) -> Option<bool> 
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let accept = Button::new(RichText::new(crate::i18n::tr("Accept DM")).size(15.0).color(Color32::WHITE))
-                        .fill(t.accent)
-                        .stroke(Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)))
-                        .rounding(8.0)
-                        .min_size(vec2(0.0, 32.0));
-                    if ui.add(accept).clicked() {
+                    if Button::primary("Accept DM").size(Size::Sm).show(ui, t).clicked() {
                         answer = Some(true);
                     }
-                    let decline = Button::new(RichText::new(crate::i18n::tr("Decline")).size(15.0).color(t.header_primary))
-                        .fill(crate::style::overlay(0.12))
-                        .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.04)))
-                        .rounding(8.0)
-                        .min_size(vec2(0.0, 32.0));
-                    if ui.add(decline).clicked() {
+                    if Button::secondary("Decline").size(Size::Sm).show(ui, t).clicked() {
                         answer = Some(false);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1637,6 +1632,8 @@ impl RustCord {
                 }
             }
             UiAction::OpenUrl(url) => super::leaving::open_link(&self.ctx, &url),
+            UiAction::InviteJoin { key, msg, channel } => self.join_invite(&key, Some((msg, channel)), None),
+            UiAction::InviteGo(key) => self.go_to_invite(&key),
             UiAction::PollVote { channel, msg, answers } => self.vote_poll(channel, msg, answers),
             UiAction::AutoMod { guild, clear_raid: true } => {
                 self.api("automod_clear_raid", reqwest::Method::POST, format!("/guilds/{guild}/auto-moderation/clear-mention-raid"), None);
@@ -1739,32 +1736,31 @@ impl RustCord {
                     }
                     // Friendship: 1 friend, 2 blocked, 3 incoming request, 4 outgoing.
                     let relation = self.store.relationships.get(&u.id).map(|r| r.kind);
-                    let small = |label: &str, fill: Color32| Button::new(RichText::new(crate::i18n::tr(label)).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(0.0, 32.0));
-                    let brand = t.accent;
-                    let grey = crate::style::rgba(151, 151, 159, 31);
+                    let small = |look: Look, label| Button::new(look, label).size(Size::Sm);
+                    let (brand, grey) = (Look::Primary, Look::Secondary);
                     match relation {
                         Some(1) => {
-                            if ui.add(small("Remove Friend", grey)).clicked() {
+                            if small(grey, "Remove Friend").show(ui, t).clicked() {
                                 actions.push(UiAction::Relationship { user: u.id, add: false });
                             }
                         }
                         Some(2) => {}
                         Some(3) => {
-                            if ui.add(small("Accept", brand)).clicked() {
+                            if small(brand, "Accept").show(ui, t).clicked() {
                                 actions.push(UiAction::Relationship { user: u.id, add: true });
                             }
                         }
                         Some(4) => {
-                            ui.add_enabled(false, small("Friend Request Sent", brand));
+                            let _ = small(brand, "Friend Request Sent").enabled(false).show(ui, t);
                         }
                         _ => {
-                            if ui.add(small("Add Friend", brand)).clicked() {
+                            if small(brand, "Add Friend").show(ui, t).clicked() {
                                 actions.push(UiAction::Relationship { user: u.id, add: true });
                             }
                         }
                     }
                     if relation == Some(2) {
-                        if ui.add(small("Unblock", grey)).clicked() {
+                        if small(grey, "Unblock").show(ui, t).clicked() {
                             actions.push(UiAction::Relationship { user: u.id, add: false });
                         }
                     } else {
@@ -1772,7 +1768,7 @@ impl RustCord {
                         let sure_id = egui::Id::new(("dm_block_sure", u.id.0));
                         let now = ui.input(|i| i.time);
                         let sure = ui.data(|d| d.get_temp::<f64>(sure_id)).is_some_and(|at| now - at < 4.0);
-                        if ui.add(small(if sure { "Click again to block" } else { "Block" }, if sure { t.danger } else { grey })).clicked() {
+                        if small(if sure { Look::Critical } else { grey }, if sure { "Click again to block" } else { "Block" }).show(ui, t).clicked() {
                             if sure {
                                 ui.data_mut(|d| d.remove::<f64>(sure_id));
                                 actions.push(UiAction::Block(u.id));
@@ -2090,7 +2086,7 @@ impl RustCord {
                 if let Some(err) = &cm.error {
                     ui.vertical_centered(|ui| {
                         ui.colored_label(t.danger, crate::i18n::trf("Couldn't load messages: {error}", &[("error", &err)]));
-                        if ui.button(crate::i18n::tr("Retry")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if Button::secondary("Retry").size(Size::Sm).show(ui, t).clicked() {
                             actions.push(UiAction::Retry(ch));
                         }
                     });
@@ -3638,9 +3634,7 @@ impl RustCord {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            let button = |ui: &mut Ui, label: &str| {
-                                ui.add(Button::new(bold(crate::i18n::tr(label)).size(13.0).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(6.0).min_size(vec2(0.0, 28.0)))
-                            };
+                            let button = |ui: &mut Ui, label: &str| Button::secondary(label).size(Size::Sm).show(ui, t);
                             if kind == "mention_raid" && button(ui, crate::i18n::tr("Remove Restrictions")).clicked() {
                                 actions.push(UiAction::AutoMod { guild: g, clear_raid: true });
                             }
@@ -3796,7 +3790,7 @@ impl RustCord {
 
             // Forwarded message: "Forwarded" header, then the snapshot in a quote box.
             if m.is_forward() {
-                for snap in &m.message_snapshots {
+                for (i, snap) in m.message_snapshots.iter().enumerate() {
                     let s = &snap.message;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -3809,6 +3803,10 @@ impl RustCord {
                             ui.set_max_width(ui.available_width().min(560.0));
                             if !s.content.is_empty() {
                                 self.render_markdown(ui, m, &s.content, t.text_normal, false, actions);
+                            }
+                            // (Discord forwards one message.)
+                            if let (0, (_, Some(keys))) = (i, self.invites.of(m)) {
+                                self.invite_cards(ui, m, &keys, actions);
                             }
                             self.attachments_ui(ui, &s.attachments, actions);
                             let origin = m
@@ -3854,6 +3852,10 @@ impl RustCord {
 
         // Discord's thread spine starts where the accessories do.
         let accessories_top = ui.cursor().top();
+        // Invite cards come before attachments, as on Discord web.
+        if let (Some(keys), _) = self.invites.of(m) {
+            self.invite_cards(ui, m, &keys, actions);
+        }
         self.attachments_ui(ui, &m.attachments, actions);
 
         // Stickers.
@@ -4391,8 +4393,10 @@ impl RustCord {
                             rt = rt.underline();
                         }
                         let r = ui.link(rt).on_hover_text(url);
+                        super::note_link(ui, &r, url);
                         if super::leaving::link_clicked(&r, url) {
-                            super::leaving::open_link(ui.ctx(), url);
+                            // (Bios are drawn as a message without an ID.)
+                            super::leaving::open_message_link(ui.ctx(), url, Some(m.id).filter(|id| id.0 != 0));
                         }
                     }
                     Inline::User(id) => {
@@ -5185,6 +5189,8 @@ impl RustCord {
         }
         let Some(cm) = self.context_menu else { return };
         let media = super::menu_media(ctx);
+        // Opened on a link in the text: its Copy Link / Open Link (the browser).
+        let text_link = super::menu_link(ctx).filter(|_| media.is_none());
         let Some(m) = self.store.message(cm.channel, cm.msg).cloned() else {
             self.context_menu = None;
             return;
@@ -5237,6 +5243,8 @@ impl RustCord {
             SaveImage,
             CopyMediaLink,
             OpenMediaLink,
+            CopyTextLink,
+            OpenTextLink,
         }
         let mut choice = None;
 
@@ -5345,6 +5353,15 @@ impl RustCord {
                                 choice = Some(Choice::OpenMediaLink);
                             }
                         }
+                        if text_link.is_some() {
+                            menu_separator(ui, &t);
+                            if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
+                                choice = Some(Choice::CopyTextLink);
+                            }
+                            if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
+                                choice = Some(Choice::OpenTextLink);
+                            }
+                        }
                         menu_separator(ui, &t);
                         if menu_row(ui, &t, icon::ID, "Copy Message ID", false, false).clicked() {
                             choice = Some(Choice::CopyId);
@@ -5407,6 +5424,18 @@ impl RustCord {
                 }
                 Choice::OpenMediaLink => {
                     if let Some((_, link)) = &media {
+                        ctx.open_url(egui::OpenUrl::new_tab(link));
+                    }
+                }
+                Choice::CopyTextLink => {
+                    if let Some(link) = &text_link {
+                        ctx.copy_text(link.clone());
+                    }
+                }
+                // (The browser, as Discord's "Open Link" does, even for an
+                // invite or a Discord link a click follows in RustCord.)
+                Choice::OpenTextLink => {
+                    if let Some(link) = &text_link {
                         ctx.open_url(egui::OpenUrl::new_tab(link));
                     }
                 }
@@ -5591,7 +5620,7 @@ fn chat_blocker(ui: &mut Ui, t: &crate::style::Theme, id: &'static str, glyph: O
                             }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            clicked = ui.add(Button::new(bold(button).size(13.0).color(t.header_primary)).fill(t.surface_high)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            clicked = Button::secondary(button).size(Size::Sm).show(ui, t).clicked();
                         });
                     });
                 });

@@ -4,6 +4,7 @@
 //! for slash commands. (The sticker picker is a tab of the expression
 //! picker: expression.rs.)
 
+use super::button::{Button, Size};
 use super::chat::UiAction;
 use super::SizedOffScreen;
 use crate::app::RustCord;
@@ -179,15 +180,6 @@ fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Respons
         *on = !*on;
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2, enabled: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
-    ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), bold_font(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
-    resp
 }
 
 /// Modal chrome: dimmed app, centred card, title, close. Returns false on close
@@ -740,8 +732,8 @@ impl RustCord {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let w = (ui.available_width() - 12.0) / 2.0;
-                cancel = button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(w, 38.0), true).clicked();
-                set = button(ui, "Set Schedule", t.accent, Color32::WHITE, vec2(w, 38.0), true).clicked();
+                cancel = Button::secondary("Cancel").width(w).show(ui, &t).clicked();
+                set = Button::primary("Set Schedule").width(w).show(ui, &t).clicked();
             });
         });
         if set {
@@ -866,7 +858,7 @@ impl RustCord {
                 checkbox(ui, &t, &mut d.multi, "Allow Multiple Answers");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ready = !d.question.trim().is_empty() && d.answers.iter().filter(|(a, _)| !a.trim().is_empty()).count() >= 1 && !busy;
-                    post = button(ui, if busy { "Posting…" } else { "Post" }, t.accent, Color32::WHITE, vec2(80.0, 38.0), ready).clicked();
+                    post = Button::primary(if busy { "Posting…" } else { "Post" }).enabled(ready).show(ui, &t).clicked();
                 });
             });
         });
@@ -1087,7 +1079,7 @@ impl RustCord {
                     }
                     if !results {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if button(ui, "Vote", t.accent, Color32::WHITE, vec2(72.0, 34.0), !sel.is_empty()).clicked() {
+                            if Button::primary("Vote").size(Size::Sm).enabled(!sel.is_empty()).show(ui, t).clicked() {
                                 actions.push(UiAction::PollVote { channel: m.channel_id, msg: m.id, answers: sel.clone() });
                                 sel.clear();
                                 peek = false;
@@ -1506,7 +1498,7 @@ impl RustCord {
                     ui.label(RichText::new(&label).font(bold_font(15.0)).color(t.header_primary));
                     ui.label(RichText::new(format!("— {}", d.app_name)).size(13.0).color(t.text_muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        run = button(ui, "Send", t.accent, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
+                        run = Button::primary("Send").size(Size::Sm).show(ui, &t).clicked();
                         let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         cancel = x.on_hover_text(crate::i18n::tr("Cancel")).clicked();
                     });
@@ -1564,8 +1556,7 @@ impl RustCord {
                                     value.clear();
                                 }
                             } else {
-                                let w = ui.fonts(|f| f.layout_no_wrap(crate::i18n::tr("Choose a file").into(), bold_font(14.0), Color32::WHITE).size().x) + 24.0;
-                                if button(ui, "Choose a file", overlay(0.12), t.header_primary, vec2(w.round(), 30.0), true).clicked() {
+                                if Button::secondary("Choose a file").size(Size::Sm).show(ui, &t).clicked() {
                                     if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file() {
                                         *value = path.to_string_lossy().into_owned();
                                     }

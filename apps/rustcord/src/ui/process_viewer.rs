@@ -276,9 +276,7 @@ impl RustCord {
         // ---- hand memory back ----
         let mut free = false;
         ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = vec2(14.0, 4.0);
-            let button =egui::Button::new(RichText::new(crate::i18n::tr("Free unused memory")).font(medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(0.0, 32.0));
-            free = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            free = super::button::Button::secondary("Free unused memory").size(super::button::Size::Sm).show(ui, t).clicked();
             ui.add_space(8.0);
             if let Some((freed, _)) = pv.freed.filter(|(_, at)| at.elapsed() < Duration::from_secs(8)) {
                 let text = if freed > 0 { crate::i18n::trf("Handed {freed} MB back to {system}.", &[("freed", &freed), ("system", &crate::i18n::tr(SYSTEM))]) } else { crate::i18n::tr("Nothing more to hand back.").to_string() };

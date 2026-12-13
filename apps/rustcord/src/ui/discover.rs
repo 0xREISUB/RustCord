@@ -791,7 +791,7 @@ fn server_card(ui: &mut Ui, t: &Theme, rect: Rect, s: &Server, opening: bool) ->
     let name_y = banner.bottom() + 40.0;
     let mut name_x = x;
     if let Some(badge) = s.badge {
-        super::paint_guild_badge(ui.painter(), pos2(x + 9.0, name_y), badge);
+        super::guild_badge::paint(ui.painter(), t, pos2(x + 9.0, name_y), badge, false);
         name_x += 24.0;
     }
     let name = clipped(ui, &s.name, bold_font(16.0), t.header_primary, x + width - name_x, 1);

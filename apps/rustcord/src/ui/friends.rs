@@ -4,7 +4,7 @@
 use super::{over, paint_avatar, paint_status_dot, paint_tag_chip, status_label};
 use crate::app::RustCord;
 use crate::features::FriendsTab;
-use crate::style::{bold, bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{Activity, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Order, Rect, Response,
@@ -588,13 +588,11 @@ impl RustCord {
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let remove = egui::Button::new(bold(crate::i18n::tr("Remove Friend")).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0));
-                                    if ui.add(remove).clicked() {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if super::button::Button::critical("Remove Friend").show(ui, &t).clicked() {
                                         pick = Some(3);
                                     }
-                                    ui.add_space(4.0);
-                                    let cancel = egui::Button::new(bold(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).fill(overlay(0.2)).rounding(8.0).min_size(vec2(0.0, 36.0));
-                                    if ui.add(cancel).clicked() {
+                                    if super::button::Button::secondary("Cancel").show(ui, &t).clicked() {
                                         pick = Some(4);
                                     }
                                 });
@@ -961,9 +959,7 @@ impl RustCord {
                         send |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = !self.add_friend_input.trim().is_empty();
-                            let (fill, fg) = if ok { (t.accent, Color32::WHITE) } else { (t.accent.gamma_multiply(0.5), crate::style::rgba(255, 255, 255, 140)) };
-                            let button = egui::Button::new(RichText::new(crate::i18n::tr("Send Friend Request")).font(bold_font(14.0)).color(fg)).fill(fill).rounding(8.0).min_size(vec2(0.0, 32.0));
-                            send |= ui.add_enabled(ok, button).clicked();
+                            send |= super::button::Button::primary("Send Friend Request").size(super::button::Size::Sm).enabled(ok).show(ui, &t).clicked();
                         });
                     });
                 });
@@ -1218,57 +1214,20 @@ impl RustCord {
     pub fn stranger_confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(user) = self.stranger_confirm else { return };
         let t = self.theme.clone();
-        const W: f32 = 398.0;
         // The Accept button holds the keyboard focus: Enter presses it (and the
         // message box, which sends on Enter, doesn't have it meanwhile).
-        let ok_id = egui::Id::new("stranger_confirm_ok");
-        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
-        let mut confirm = ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter));
-        cancel |= super::guild_pages::modal_frame(ctx, &t, "stranger_confirm", W, |ui| {
-            let mut job = egui::text::LayoutJob::single_section(
-                crate::i18n::tr(STRANGER_BODY).into(),
-                egui::TextFormat { font_id: FontId::proportional(16.0), color: t.header_secondary, line_height: Some(20.0), ..Default::default() },
-            );
-            job.wrap.max_width = W - 48.0;
-            let body = ui.fonts(|f| f.layout_job(job));
-            let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
-            let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
-            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr(STRANGER_TITLE), bold_font(20.0), t.header_primary);
-            let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
-            let xr = ui.interact(x, egui::Id::new("stranger_confirm_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if xr.hovered() {
-                ui.painter().rect_filled(x, 8.0, t.bg_hover);
-            }
-            ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
-            cancel |= xr.clicked();
-            ui.painter().galley(pos2(r.left() + 24.0, r.top() + 56.0), body, t.header_secondary);
-            let bw = (W - 48.0 - 8.0) / 2.0;
-            let no = Rect::from_min_size(pos2(r.left() + 24.0, r.bottom() - 24.0 - 40.0), vec2(bw, 40.0));
-            let yes = no.translate(vec2(bw + 8.0, 0.0));
-            let nr = ui.interact(no, egui::Id::new("stranger_confirm_cancel"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
-            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), crate::style::medium(16.0), t.header_primary);
-            cancel |= nr.clicked();
-            let yr = ui.interact(yes, ok_id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(yes, 8.0, if yr.hovered() { t.accent_hover() } else { t.accent }, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
-            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept"), crate::style::medium(16.0), Color32::WHITE);
-            confirm |= yr.clicked();
-        });
+        let answer = super::button::Alert::new("stranger_confirm", crate::i18n::tr(STRANGER_TITLE), super::button::Button::primary("Accept")).subtitle(crate::i18n::tr(STRANGER_BODY)).enter_confirms().show(ctx, &t, |_| {});
+        let (confirm, cancel) = (answer.confirm, answer.cancel);
         if confirm && crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("stranger-confirm") {
-            ctx.memory_mut(|m| m.surrender_focus(ok_id));
             self.stranger_confirm = None;
             self.toast(crate::i18n::tr("Accepted (test): nothing sent."), false);
         } else if confirm {
-            ctx.memory_mut(|m| m.surrender_focus(ok_id));
             self.stranger_confirm = None;
             log::info!("friends: accepting {user}'s request (confirmed as a stranger's)");
             self.show_relationship(user, true);
             self.backend.send(crate::backend::Command::AcceptStranger { user });
         } else if cancel {
-            ctx.memory_mut(|m| m.surrender_focus(ok_id));
             self.stranger_confirm = None;
-        } else {
-            ctx.memory_mut(|m| m.request_focus(ok_id));
         }
     }
 }

@@ -7,6 +7,7 @@ mod clipboard;
 mod i18n;
 mod quest_video;
 mod registry;
+mod rgb;
 mod rpc;
 mod tray;
 mod voice_call;
@@ -40,6 +41,7 @@ mod presence;
 mod shortcodes;
 mod spellcheck;
 mod highlight;
+mod invites;
 mod hotkey;
 #[cfg(target_os = "linux")]
 mod linux;

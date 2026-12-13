@@ -6,7 +6,7 @@ use crate::features::PickerTarget;
 use crate::style::{bold, bold_font, icon_font};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Key, Label, Layout, Margin,
+    self, epaint::Shadow, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Label, Layout, Margin,
     Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
 
@@ -314,12 +314,9 @@ impl RustCord {
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_send = f.target.is_some();
-                    let send_btn = ui.add_enabled(
-                        can_send,
-                        Button::new(RichText::new(crate::i18n::tr("Send")).color(Color32::WHITE)).fill(t.accent).min_size(vec2(90.0, 36.0)),
-                    );
-                    send |= send_btn.clicked();
-                    cancel |= ui.add(Button::new(crate::i18n::tr("Cancel")).frame(false).min_size(vec2(70.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    send |= super::button::Button::primary("Send").enabled(can_send).show(ui, &t).clicked();
+                    cancel |= super::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked();
                 });
             });
         // Clicking off the dialog closes it, unless a message is typed in.
@@ -515,11 +512,7 @@ impl RustCord {
                             }
                             if member {
                                 ui.add_space(4.0);
-                                let b = ui.add_sized(
-                                    [ui.available_width(), 36.0],
-                                    Button::new(bold(crate::i18n::tr("Go to Server")).size(14.0).color(Color32::WHITE)).fill(Color32::from_rgb(0x24, 0x80, 0x46)).rounding(8.0),
-                                );
-                                go = b.clicked();
+                                go = super::button::Button::new(super::button::Look::Positive, "Go to Server").width(ui.available_width()).show(ui, &t).clicked();
                             }
                         });
                     });

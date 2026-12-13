@@ -4,6 +4,7 @@
 //! Shop in place of the chat, and the Events popup with Discord's Create
 //! Event flow.
 
+use super::button::Look;
 use super::paint_avatar;
 use crate::app::RustCord;
 use crate::store::{ScheduledEvent, Store};
@@ -419,17 +420,9 @@ fn paint_sparkle(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
     p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
-/// A flat rounded button. Returns its response.
-fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2, enabled: bool) -> Response {
-    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
-    ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), bold_font(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+/// Discord's medium button (40 px, a 16 px label).
+fn button(ui: &mut Ui, t: &Theme, look: Look, label: &str, enabled: bool) -> Response {
+    super::button::Button::new(look, label).enabled(enabled).show(ui, t)
 }
 
 /// Buttons and combo boxes styled as Discord's form inputs.
@@ -952,48 +945,20 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool, c
 /// Discord's "are you sure" before starting (`start`) or ending an event:
 /// Some(true) when confirmed, Some(false) when not.
 fn confirm_event(ctx: &egui::Context, t: &Theme, start: bool, name: &str) -> Option<bool> {
-    let mut out = None;
-    let screen = ctx.screen_rect();
-    let dim = egui::Area::new(egui::Id::new("event_confirm_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
-        let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(120));
-        r.clicked()
-    });
-    let area = egui::Area::new(egui::Id::new("event_confirm")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-        Frame::none()
-            .fill(t.surface_high)
-            .rounding(12.0)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(POPOUT_SHADOW)
-            .inner_margin(Margin::same(24.0))
-            .show(ui, |ui| {
-                ui.set_width(392.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let title = if start { "Start Event" } else { "End Event" };
-                ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
-                ui.add_space(8.0);
-                let body = if start { name } else { crate::i18n::tr("Are you sure you want to end the event?") };
-                ui.add(egui::Label::new(RichText::new(body).size(16.0).color(t.text_normal)).wrap());
-                ui.add_space(24.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    // Discord: a green Start Event, a red "Yes, end the event".
-                    let (label, fill) = if start { ("Start Event", GREEN) } else { ("Yes, end the event", t.danger) };
-                    let w = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), bold_font(14.0), Color32::WHITE).size().x + 32.0;
-                    if button(ui, label, fill, Color32::WHITE, vec2(w.max(96.0), 38.0), true).clicked() {
-                        out = Some(true);
-                    }
-                    if button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(90.0, 38.0), true).clicked() {
-                        out = Some(false);
-                    }
-                });
-            });
-    });
-    ctx.set_sublayer(dim.response.layer_id, area.response.layer_id);
-    if out.is_none() && (dim.inner || ctx.input(|i| i.key_pressed(Key::Escape))) {
-        out = Some(false);
+    // Discord: a green Start Event, a red "Yes, end the event".
+    let (title, action, body) = if start {
+        ("Start Event", super::button::Button::new(super::button::Look::Positive, "Start Event"), name)
+    } else {
+        ("End Event", super::button::Button::critical("Yes, end the event"), crate::i18n::tr("Are you sure you want to end the event?"))
+    };
+    let answer = super::button::Alert::new("event_confirm", crate::i18n::tr(title), action).subtitle(body).order(Order::Tooltip).show(ctx, t, |_| {});
+    if answer.confirm {
+        Some(true)
+    } else if answer.cancel {
+        Some(false)
+    } else {
+        None
     }
-    out
 }
 
 /// Body of POST /guilds/{id}/members-search (see the report for what is
@@ -1096,13 +1061,18 @@ fn parse_products(v: &Value) -> Vec<Product> {
 /// its own drop-downs can still open on top. Returns whether the dim was
 /// clicked.
 pub(super) fn modal_frame(ctx: &egui::Context, t: &Theme, id: &str, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+    modal_frame_on(ctx, t, id, Order::Foreground, width, body)
+}
+
+/// [`modal_frame`] on layer level `order` (above Server Settings, say).
+pub(super) fn modal_frame_on(ctx: &egui::Context, t: &Theme, id: &str, order: Order, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     let screen = ctx.screen_rect();
-    let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+    let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(order).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
         r.clicked()
     });
-    let area = egui::Area::new(egui::Id::new(id)).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+    let area = egui::Area::new(egui::Id::new(id)).order(order).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()
             .fill(t.surface_high)
             .rounding(12.0)
@@ -1992,7 +1962,7 @@ impl RustCord {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(left - ui.max_rect().left());
-                            if button(ui, "Set Up on discord.com", t.accent, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
+                            if button(ui, &t, Look::Primary, "Set Up on discord.com", true).clicked() {
                                 open_web = true;
                             }
                         });
@@ -2451,14 +2421,14 @@ impl RustCord {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if d.step > 0 && button(ui, "Back", overlay(0.12), t.header_primary, vec2(80.0, 38.0), !creating).clicked() {
+                        if d.step > 0 && button(ui, &t, Look::Secondary, "Back", !creating).clicked() {
                             d.step -= 1;
                             d.error = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let last = d.step == 2;
                             let label = if last && creating { "Creating…" } else if last { "Create Event" } else { "Next" };
-                            if button(ui, label, t.accent, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
+                            if button(ui, &t, Look::Primary, label, problem.is_none() && !creating).clicked() {
                                 if last {
                                     d.error = None;
                                     submit = d.body();
@@ -2466,7 +2436,7 @@ impl RustCord {
                                     d.step += 1;
                                 }
                             }
-                            if button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(90.0, 38.0), true).clicked() {
+                            if button(ui, &t, Look::Secondary, "Cancel", true).clicked() {
                                 close = true;
                             }
                         });
