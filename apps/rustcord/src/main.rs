@@ -88,6 +88,21 @@ fn main() -> eframe::Result<()> {
         accounts::log_out_all();
         return Ok(());
     }
+    // Launched again while RustCord runs (a pinned taskbar shortcut while
+    // it sits in the tray, or during a call): the running one shows its
+    // window and this launch ends, as Discord does, before it starts a log
+    // of its own over the running one's (#343). A restart, an update, sign-in
+    // or a demo, test window or developer build replaces it or runs beside
+    // it as before (see `app::single_instance` and
+    // `diagnostics::close_other_instances`).
+    #[cfg(windows)]
+    if app::single_instance()
+        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !autostart::started_minimized()
+        && tray::ask_other_to_show()
+    {
+        return Ok(());
+    }
     diagnostics::tune_allocator();
     diagnostics::init();
     #[cfg(target_os = "linux")]
