@@ -362,7 +362,7 @@ pub struct MediaView {
     pub size: Option<(f32, f32)>,
 }
 
-/// The expression picker's GIF tab: Discord's own GIF search, via Tenor.
+/// The expression picker's GIF tab: Discord's own GIF search.
 pub struct GifPicker {
     pub channel: Id,
     pub search: String,
@@ -1630,10 +1630,9 @@ impl RustCord {
         if self.gif_picker.as_ref().is_some_and(|g| g.channel == channel) {
             return;
         }
-        // Trending GIFs were fetched at startup: show them straight away and
-        // refresh quietly.
+        // Nothing to ask for on the first page: its categories come with the
+        // tab, and the Trending page asks when it opens (as in Discord web).
         let cached = self.gif_trending.clone();
-        self.backend.send(Command::FetchGifs(None));
         self.gif_picker = Some(GifPicker {
             channel,
             search: String::new(),
@@ -1642,15 +1641,16 @@ impl RustCord {
             edited: None,
             shown: Default::default(),
         });
+        // (Back from another tab to the Trending page.)
+        if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {
+            self.open_trending_gifs();
+        }
     }
 
-    /// After login, quietly fetch what the pickers list (trending GIFs,
-    /// favourites, sticker use): the lists only, no pictures. Those load
-    /// when a picker is opened.
+    /// After login, quietly fetch what the pickers list (favourites, sticker
+    /// use): the lists only, no pictures. Those load when a picker is opened.
+    /// (No GIFs: Discord web asks for those only once its picker is open.)
     pub fn warm_up(&mut self) {
-        if self.gif_trending.is_none() {
-            self.backend.send(Command::FetchGifs(None));
-        }
         // Favourite GIFs and sticker use, for the expression picker.
         self.want_frecency();
         // Your Discord settings (embeds, reactions, animated emoji…).
@@ -1659,25 +1659,45 @@ impl RustCord {
         }
     }
 
-    /// Run the debounced search once typing pauses.
+    /// Run the debounced search once typing pauses (250 ms, Discord web's
+    /// wait).
     pub fn gif_search_tick(&mut self) {
         let Some(g) = self.gif_picker.as_mut() else { return };
         let Some(at) = g.edited else { return };
-        if at.elapsed() < std::time::Duration::from_millis(350) {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        if at.elapsed() < std::time::Duration::from_millis(250) {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(80));
             return;
         }
         g.edited = None;
         let q = g.search.trim().to_string();
-        let query = (!q.is_empty()).then_some(q);
-        if query != g.query || g.results.as_ref().is_some_and(|r| r.is_err()) {
-            g.query = query.clone();
+        if q.is_empty() {
+            // Cleared: back to the page under the search. Only the Trending
+            // page asks again, as when it's opened.
+            if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {
+                self.open_trending_gifs();
+            } else if g.query.take().is_some() {
+                g.results = self.gif_trending.clone().map(Ok);
+            }
+            return;
+        }
+        if g.query.as_deref() != Some(q.as_str()) || g.results.as_ref().is_some_and(|r| r.is_err()) {
+            g.query = Some(q.clone());
             g.results = None;
-            self.backend.send(Command::FetchGifs(query));
+            self.backend.send(Command::FetchGifs(Some(q)));
         }
     }
 
-    /// Send a GIF: Discord posts the Tenor link and embeds it.
+    /// The "Trending GIFs" page: the last list at once, and a fresh one asked
+    /// for (Discord web asks each time the page opens).
+    pub fn open_trending_gifs(&mut self) {
+        let cached = self.gif_trending.clone();
+        let Some(g) = self.gif_picker.as_mut() else { return };
+        g.query = None;
+        g.results = cached.map(Ok);
+        self.backend.send(Command::FetchGifs(None));
+    }
+
+    /// Send a GIF: Discord posts its page link and embeds it.
     pub fn send_gif(&mut self, url: String) {
         let Some(channel) = self.gif_picker.as_ref().map(|g| g.channel) else { return };
         // (Closes the GIF picker too, letting its clips go.)

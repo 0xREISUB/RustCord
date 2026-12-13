@@ -26,6 +26,7 @@ use eframe::egui::{
     Sense, Stroke, TextEdit, Ui, UiBuilder,
 };
 use reqwest::Method;
+use serde::Deserialize;
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -55,8 +56,6 @@ const GLYPH_STAR_FILLED: &str = "\u{E735}";
 const GOLD: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
 const FREQUENT_STICKERS: usize = 16;
 const FRECENCY_PATH: &str = "/users/@me/settings-proto/2";
-/// GIF categories (Discord's own picker asks for MP4 clips).
-const GIF_CATEGORIES_PATH: &str = "/gifs/trending?provider=tenor&locale=en-US&media_format=mp4";
 
 /// The darker fill of the search box, server rail and footer.
 fn sunken(t: &Theme) -> Color32 {
@@ -1194,22 +1193,26 @@ impl RustCord {
         let Some((channel, page)) = self.compose.expression.as_ref().map(|p| (p.channel, p.gif_page)) else { return };
         self.start_gif_search(channel);
         if !self.demo {
-            self.api_get_once("expr:gifcats", GIF_CATEGORIES_PATH);
+            self.api_get_once("expr:gifcats", discord::http::gif_categories_path());
         }
         let frecency_busy = self.api_busy("expr:frecency");
-        let cats: Vec<(String, String)> = match self.api_result("expr:gifcats") {
-            Some(Ok(v)) => v["categories"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| Some((c["name"].as_str()?.to_string(), c["src"].as_str()?.to_string())))
-                .filter(|(n, s)| !n.is_empty() && !s.is_empty())
-                .collect(),
-            _ => Vec::new(),
+        let (cats, trending_first): (Vec<(String, String)>, Option<Gif>) = match self.api_result("expr:gifcats") {
+            Some(Ok(v)) => (
+                v["categories"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| Some((c["name"].as_str()?.to_string(), c["src"].as_str()?.to_string())))
+                    .filter(|(n, s)| !n.is_empty() && !s.is_empty())
+                    .collect(),
+                // The "Trending GIFs" tile's clip comes with the categories.
+                Gif::deserialize(&v["gifs"][0]).ok().filter(|g| !g.animated().is_empty()),
+            ),
+            _ => (Vec::new(), None),
         };
         // (A real still, or the clip's first frame: never the whole animation.)
-        let trending_bg = self.gif_trending.as_ref().and_then(|l| l.first()).map(|g| {
-            let tile = Tile::from_gif(g);
+        let trending_bg = trending_first.map(|g| {
+            let tile = Tile::from_gif(&g);
             (tile.still, tile.moving)
         });
         // Discord's "Play GIFs when Discord is focused" (and RustCord focused,
@@ -1301,8 +1304,10 @@ impl RustCord {
                     p.gif_page = next;
                     p.tab_frame = frame;
                 }
-                if next == GifPage::Favourites {
-                    self.want_frecency();
+                match next {
+                    GifPage::Favourites => self.want_frecency(),
+                    GifPage::Trending => self.open_trending_gifs(),
+                    GifPage::Home => {}
                 }
             }
             Some(GifAction::Category(name)) => {

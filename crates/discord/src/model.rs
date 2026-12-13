@@ -355,11 +355,12 @@ impl GuildProfile {
     }
 }
 
-/// One result from Discord's GIF picker (Tenor behind Discord's API).
+/// One result from Discord's GIF picker (Klipy behind Discord's API, Tenor
+/// before).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Gif {
-    /// Tenor page link: what gets sent, Discord embeds it.
+    /// The GIF's page link (klipy.com): what gets sent, Discord embeds it.
     pub url: String,
     /// The animated GIF.
     pub src: String,

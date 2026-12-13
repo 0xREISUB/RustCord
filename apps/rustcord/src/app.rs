@@ -408,7 +408,7 @@ pub struct RustCord {
     pub inbox_opened_frame: u64,
     /// GIF picker: (search text, results for that search).
     pub gif_picker: Option<crate::features::GifPicker>,
-    /// Trending GIFs from the last fetch (the picker shows them at once).
+    /// Trending GIFs from the last fetch (the Trending page shows them at once).
     pub gif_trending: Option<Vec<discord::model::Gif>>,
     /// Answers to `api()` calls by tag, and the tags still in flight.
     pub api_results: HashMap<String, Result<Value, String>>,
@@ -1930,7 +1930,7 @@ impl RustCord {
             }
             Event::Gifs { query, result } => {
                 if let (None, Ok(list)) = (&query, &result) {
-                    // Keep trending for the next time the picker opens. (Nothing is
+                    // Keep trending for the next time its page opens. (Nothing is
                     // downloaded ahead of that: a provider without stills made
                     // "the first stills" a dozen whole GIFs, 10-16 MB apiece,
                     // fetched and decoded at every start for a picker that

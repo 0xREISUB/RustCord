@@ -126,13 +126,54 @@ impl SearchQuery {
     }
 }
 
+/// JavaScript's `encodeURIComponent`, which Discord web's query values go
+/// through: `!*'()` stay as they are. (In a query, the URL parser then turns
+/// `'` into `%27`, in a browser and in reqwest alike.)
 pub(crate) fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// The clip format RustCord asks the GIF picker for. Discord web asks for
+/// `webm` (its Linux app for `tinywebp`); RustCord decodes MP4 with Windows'
+/// own decoder and has no WebM (VP9) decoder.
+const GIF_FORMAT: &str = "mp4";
+
+/// The GIF picker's first page, the way Discord web asks for it when the
+/// picker opens: its categories, and in `gifs[0]` the clip on the "Trending
+/// GIFs" tile.
+pub fn gif_categories_path() -> String {
+    gif_path(GifList::FirstPage, &gif_locale())
+}
+
+/// The lists the GIF picker asks Discord for.
+enum GifList<'a> {
+    /// Categories and the "Trending GIFs" tile's clip.
+    FirstPage,
+    /// The "Trending GIFs" page.
+    Trending,
+    /// A search, or a category (its name is the query).
+    Search(&'a str),
+}
+
+/// A GIF list's request, path and parameter order as Discord web's (read
+/// 2026-12-06). No `provider`: Discord picks it (Klipy now).
+fn gif_path(list: GifList, locale: &str) -> String {
+    let locale = url_encode(locale);
+    match list {
+        GifList::FirstPage => format!("/gifs/trending?locale={locale}&media_format={GIF_FORMAT}"),
+        GifList::Trending => format!("/gifs/trending-gifs?media_format={GIF_FORMAT}&locale={locale}"),
+        GifList::Search(q) => format!("/gifs/search?q={}&media_format={GIF_FORMAT}&locale={locale}", url_encode(q)),
+    }
+}
+
+/// The language GIF results come in: the account's, as in Discord web.
+fn gif_locale() -> String {
+    account_locale().unwrap_or_else(|| crate::fingerprint::discord_locale().into())
 }
 
 /// A path as it may be logged: without its query string (search text, IDs).
@@ -1327,7 +1368,6 @@ impl Http {
         Ok(serde_json::from_value(self.request(Method::GET, path, None).await?)?)
     }
 
-    /// Discord's GIF picker: trending GIFs (no query) or a search, via Tenor.
     /// Click a bot's button or pick from its select menu (`values`), the way
     /// the official client does: an interaction of type 3.
     #[allow(clippy::too_many_arguments)]
@@ -1399,15 +1439,13 @@ impl Http {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// GIF search / trending, as MP4 clips (`src` and `preview`): Discord's own
-    /// picker asks for video too (webm). A clip is a fraction of the GIF
-    /// file's size, and Windows decodes it on the GPU.
+    /// A GIF search, or the "Trending GIFs" page (no query), as MP4 clips
+    /// (`src` and `preview`): Discord's own picker asks for video too (webm).
+    /// A clip is a fraction of the GIF file's size, and Windows decodes it on
+    /// the GPU.
     pub async fn gifs(&self, query: Option<&str>) -> Result<Vec<Gif>> {
-        let path = match query {
-            Some(q) => format!("/gifs/search?q={}&media_format=mp4&provider=tenor&locale=en-US", url_encode(q)),
-            None => "/gifs/trending-gifs?media_format=mp4&provider=tenor&locale=en-US".to_string(),
-        };
-        let v = self.request(Method::GET, &path, None).await?;
+        let list = query.map_or(GifList::Trending, GifList::Search);
+        let v = self.request(Method::GET, &gif_path(list, &gif_locale()), None).await?;
         Ok(v.as_array()
             .into_iter()
             .flatten()
@@ -1866,6 +1904,19 @@ mod tests {
             q.to_query_string(),
             "content=hello&has=snapshot&has=sound&max_id=1571676173107200000&min_id=1571313785241600000&pinned=false&author_type=bot&sort_by=timestamp&sort_order=desc&offset=0"
         );
+    }
+
+    /// Discord web's GIF picker requests (2026-12-06), apart from the clip
+    /// format (`webm` there).
+    #[test]
+    fn gif_requests_ask_like_discord_web() {
+        assert_eq!(gif_path(GifList::FirstPage, "en-US"), "/gifs/trending?locale=en-US&media_format=mp4");
+        assert_eq!(gif_path(GifList::Trending, "en-GB"), "/gifs/trending-gifs?media_format=mp4&locale=en-GB");
+        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), "/gifs/search?q=hello&media_format=mp4&locale=en-US");
+        // What web put on the wire for `it's ok!*()~é`.
+        let path = gif_path(GifList::Search("it's ok!*()~é"), "en-US");
+        let url = reqwest::Url::parse(&format!("{API_BASE}{path}")).unwrap();
+        assert_eq!(url.query(), Some("q=it%27s%20ok!*()~%C3%A9&media_format=mp4&locale=en-US"));
     }
 
     /// A file from disk goes out whole, with the length given up front
