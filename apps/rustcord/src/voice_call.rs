@@ -1056,6 +1056,7 @@ impl RustCord {
         if !self.voice_ui.prefs.disabled_videos.remove(&user.0) {
             self.voice_ui.prefs.disabled_videos.insert(user.0);
         }
+        self.camera.set_hidden(&self.voice_ui.prefs.disabled_videos);
         self.voice_ui.changed();
     }
 

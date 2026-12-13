@@ -31,6 +31,9 @@ pub enum ConnState {
     Failed(String),
 }
 
+/// Fetched profiles kept at once (see `App::trim_profiles`).
+const PROFILES_KEPT: usize = 300;
+
 #[derive(Default)]
 pub struct LoginState {
     /// Shown in the notice bar above the login page.
@@ -620,6 +623,8 @@ pub struct RustCord {
     /// Search results panel: (query, None while loading, or the result).
     pub search: Option<(String, Option<Result<(u64, Vec<Message>), String>>)>,
     pub profiles: HashMap<(Id, Option<Id>), Result<discord::model::UserProfile, String>>,
+    /// [`Self::profiles`] in the order they came, for [`PROFILES_KEPT`].
+    profile_order: std::collections::VecDeque<(Id, Option<Id>)>,
     /// What the RustCord registry said about people (the RustCord badge):
     /// (joined, last seen) for RustCord users, its clock then, and when.
     pub registry: HashMap<Id, (Option<(u64, u64)>, u64, Instant)>,
@@ -652,6 +657,11 @@ pub struct RustCord {
     /// runs while it is off or RustCord isn't in a call.
     #[cfg(windows)]
     pub overlay: crate::overlay::Overlay,
+    /// Which heavy things are open, to hand back what each took once it
+    /// closes (see `decompress`).
+    decompress: crate::decompress::Tracker,
+    /// Server Settings was on screen last frame (for `decompress`).
+    pub server_settings_shown: bool,
 }
 
 /// What `main` starts before the window exists: the saved accounts are read
@@ -966,6 +976,8 @@ impl RustCord {
             window_place,
             #[cfg(windows)]
             overlay: Default::default(),
+            decompress: Default::default(),
+            server_settings_shown: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
@@ -977,6 +989,7 @@ impl RustCord {
             apps_requested: HashSet::new(),
             search: None,
             profiles: HashMap::new(),
+            profile_order: Default::default(),
             listen_along: None,
             go_live: None,
             camera: Default::default(),
@@ -1515,6 +1528,7 @@ impl RustCord {
     /// Drop everything fetched for the session (fetched again as needed).
     fn forget_loaded(&mut self) {
         self.profiles.clear();
+        self.profile_order.clear();
         self.profile_requested.clear();
         self.guild_profiles.clear();
         self.api_results.clear();
@@ -1941,7 +1955,7 @@ impl RustCord {
             Event::Shop(result) => self.shop = Some(result),
             Event::Voice(gen, e) => self.on_voice_event(gen, e),
             Event::Camera(result) => self.on_camera(result),
-            Event::CameraFeeds(feeds) => self.camera.set_feeds(feeds),
+            Event::CameraFeeds(feeds) => self.camera.set_feeds(feeds, &self.voice_ui.prefs.disabled_videos),
             Event::Stream(gen, e) => self.on_stream_event(gen, e),
             Event::StreamHandle(gen, own, watch) => self.on_stream_handle(gen, own, watch),
             // The POST of a button click / form: only a failure matters
@@ -1959,7 +1973,11 @@ impl RustCord {
             }
             Event::Api { tag, result } if tag.starts_with(crate::ui::guild_pages::EVENT_COUNT_TAG) => self.event_count_loaded(&tag, result),
             Event::Api { tag, result } => {
-                self.api_pending.remove(&tag);
+                // An audit-log page asked for before Server Settings closed
+                // (see `server_settings_ui`): nobody waits for it.
+                if !self.api_pending.remove(&tag) && tag.starts_with("ss:audit") {
+                    return;
+                }
                 // A refresh that failed leaves what was shown on screen.
                 if self.api_refreshing.remove(&tag) && self.api_results.get(&tag).is_some_and(Result::is_ok) {
                     if let Err(e) = &result {
@@ -1997,7 +2015,10 @@ impl RustCord {
                         log::info!("profile: your theme colours {:06x?} (server profile: {})", p.theme_colors(), guild.is_some());
                     }
                 }
-                self.profiles.insert((user, guild), result);
+                if self.profiles.insert((user, guild), result).is_none() {
+                    self.profile_order.push_back((user, guild));
+                }
+                self.trim_profiles();
             }
             Event::DmOpened(v) => {
                 self.store.upsert_channel(&v);
@@ -3298,6 +3319,65 @@ impl RustCord {
         }
     }
 
+    /// The heavy things open this frame (see `decompress::Surface`).
+    fn open_surfaces(&self) -> u32 {
+        use crate::decompress::Surface as S;
+        let open = [
+            (S::Settings, self.settings_open),
+            (S::ServerSettings, self.server_settings_shown),
+            (S::EmojiPicker, self.emoji_picker.is_some()),
+            (S::GifPicker, self.gif_picker.is_some()),
+            (S::Profile, self.profile.is_some()),
+            (S::FullProfile, self.full_profile.is_some()),
+            (S::MediaViewer, self.viewer.is_some()),
+            (S::Video, self.video_player.as_ref().is_some_and(|p| !p.is_suspended())),
+            (S::EmbedPlayer, self.embed_view.as_ref().is_some_and(|v| v.playing.is_some())),
+            (S::QuestVideo, self.quest_video.is_some()),
+            (S::Discover, self.discover.is_some()),
+            (S::StorePage, self.store_page.is_some()),
+            (S::Search, self.search.is_some()),
+            (S::PinsOrInbox, self.pins.is_some() || self.inbox.is_some()),
+            (S::GuildPage, self.guild_pages.open.is_some()),
+            (S::StickerPopout, self.sticker_popout.is_some()),
+            (S::SharePicker, self.share_picker.is_some()),
+            (S::Reactions, self.reactions_dialog.is_some()),
+            (S::Watching, !self.watching.is_empty()),
+            (S::GoLive, self.go_live.is_some()),
+            (S::Call, self.voice.is_some()),
+        ];
+        open.iter().filter(|(_, on)| *on).fold(0, |bits, (s, _)| bits | s.bit())
+    }
+
+    /// Hand back what a menu, popout, player, stream or call took, shortly
+    /// after it closes: the pictures only it drew, then the memory (see
+    /// `decompress`).
+    fn decompress_closed(&mut self, ctx: &egui::Context) {
+        if self.voice.is_none() {
+            // However the call ended (hung up, moved out, connection lost).
+            self.camera.clear_call();
+        }
+        let others = self.voice.is_some() || self.video_player.as_ref().is_some_and(|p| !p.is_suspended());
+        if let Some(after) = self.audio.release_idle_output(others) {
+            ctx.request_repaint_after(after);
+        }
+        let open = self.open_surfaces();
+        let (due, next) = self.decompress.frame(Instant::now(), open, crate::diagnostics::working_set_mb);
+        if let Some(at) = next {
+            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
+        let Some(due) = due else { return };
+        let textures = crate::net_images::drop_used_between(ctx, &due.stretches);
+        // Threads whose memory the dropped pictures were (the decoders) let
+        // it go the next time they look, not up to 15 s later.
+        crate::diagnostics::release_everywhere();
+        crate::diagnostics::release_unused_memory();
+        crate::diagnostics::compact_system_heap();
+        if due.trim {
+            crate::diagnostics::idle::stopped(due.grew_mb);
+        }
+        log::info!("memory: {} closed ({} MB while open), {textures} of its pictures dropped", due.names(), due.grew_mb);
+    }
+
     /// Call a Discord endpoint; the answer lands in `api_results[tag]`.
     pub fn api(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>) {
         self.api_results.remove(tag);
@@ -3375,6 +3455,27 @@ impl RustCord {
     /// Take a finished answer (for one-shot actions like "save").
     pub fn api_take(&mut self, tag: &str) -> Option<Result<Value, String>> {
         self.api_results.remove(tag)
+    }
+
+    /// Profiles beyond [`PROFILES_KEPT`] go, the longest-held first: hovering
+    /// names fetches ahead of the click, so a long session used to keep
+    /// every profile it had passed. One wanted again is fetched again. Never
+    /// yours, nor one on screen (the popout, the full profile, the open DM's
+    /// side panel), which would not ask for it again.
+    fn trim_profiles(&mut self) {
+        let dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| c.kind == discord::model::channel_kind::DM).and_then(|c| c.recipients.first()).map(|u| u.id);
+        let shown = [self.store.me_id(), self.profile.as_ref().map(|p| p.user.id), self.full_profile.as_ref().map(|p| p.user.id), dm];
+        let mut turns = self.profile_order.len();
+        while self.profiles.len() > PROFILES_KEPT && turns > 0 {
+            turns -= 1;
+            let Some(key) = self.profile_order.pop_front() else { break };
+            if shown.contains(&Some(key.0)) {
+                self.profile_order.push_back(key);
+                continue;
+            }
+            self.profiles.remove(&key);
+            self.profile_requested.remove(&key);
+        }
     }
 
     pub fn want_profile(&mut self, user: Id, guild: Option<Id>) {
@@ -3466,6 +3567,10 @@ impl RustCord {
     /// Request history for a channel if it's not loaded (or stale).
     pub fn ensure_loaded(&mut self, channel: Id) {
         self.store.touch_messages(channel);
+        {
+            let marks = self.scroll_marks.borrow();
+            self.store.compact_unviewed(|c| marks.get(&c).map(|&(m, _)| m));
+        }
         let cm = self.store.messages.entry(channel).or_default();
         if cm.loading || cm.error.is_some() {
             return;
@@ -4848,7 +4953,12 @@ impl eframe::App for RustCord {
         }
         #[cfg(target_os = "linux")]
         {
-            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || self.embed_view.is_some();
+            // A provider player only while it plays, or for a moment after it
+            // was warmed up or stopped (to finish setting up / loading the
+            // blank page): a hidden, idle one kept the window at 60 fps for
+            // the two minutes it is kept warm.
+            let embed_live = self.embed_view.as_ref().is_some_and(|v| v.idle().is_none_or(|idle| idle < Duration::from_secs(3)));
+            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || embed_live;
             crate::linux::pump(ctx, web_page_open);
             // RustCord was launched again: that one replaces this one.
             if crate::linux::quit_asked() {
@@ -4914,6 +5024,7 @@ impl eframe::App for RustCord {
             crate::ui::ui_theme::dev_wallpaper(ctx);
         }
         self.autoscroll.before_ui(ctx);
+        self.store.frame = ctx.cumulative_pass_nr() + 1;
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
@@ -4994,13 +5105,25 @@ impl eframe::App for RustCord {
                 self.perf.add_ms("frame cpu", cpu as f64 * 1000.0);
             }
             // Who asked for this frame (file:line), to catch redraw loops.
+            // (Each cause's name is made once for the whole run: leaking a
+            // new one every frame grew the heap for as long as the log was on.)
+            static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
             for c in ctx.repaint_causes() {
-                let key: &'static str = Box::leak(format!("cause {}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(c.file), c.line).into_boxed_str());
-                if !self.perf.parts.iter().any(|(p, _)| *p == key) {
-                    self.perf.parts.push((key, 0.0));
-                }
-                if let Some(e) = self.perf.parts.iter_mut().find(|(p, _)| *p == key) {
-                    e.1 += 1.0;
+                let key = format!("cause {}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(c.file), c.line);
+                match self.perf.parts.iter_mut().find(|(p, _)| *p == key) {
+                    Some(e) => e.1 += 1.0,
+                    None => {
+                        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+                        let name = match names.iter().find(|n| **n == key) {
+                            Some(n) => *n,
+                            None => {
+                                let n: &'static str = Box::leak(key.into_boxed_str());
+                                names.push(n);
+                                n
+                            }
+                        };
+                        self.perf.parts.push((name, 1.0));
+                    }
                 }
             }
         }
@@ -5012,6 +5135,7 @@ impl eframe::App for RustCord {
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }
+        self.decompress_closed(ctx);
         // Hand heap the allocator no longer uses back to Windows: shortly
         // after start-up (loading the account frees a lot at once) and then
         // every half minute. Nothing to do costs next to nothing.

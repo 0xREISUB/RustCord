@@ -47,9 +47,27 @@ impl CameraState {
     }
 
     /// A new call: its cameras replace the last call's.
-    pub fn set_feeds(&mut self, feeds: Arc<voice::CameraFeeds>) {
+    pub fn set_feeds(&mut self, feeds: Arc<voice::CameraFeeds>, hidden: &std::collections::HashSet<u64>) {
+        feeds.set_hidden(hidden.iter().copied());
         self.feeds = Some(feeds);
         self.remote.clear();
+    }
+
+    /// Cameras hidden on this screen changed ("Disable Video"): those stop
+    /// being decoded.
+    pub fn set_hidden(&mut self, hidden: &std::collections::HashSet<u64>) {
+        if let Some(f) = &self.feeds {
+            f.set_hidden(hidden.iter().copied());
+        }
+        self.remote.retain(|user, _| !hidden.contains(user));
+    }
+
+    /// The call is over: its cameras' last pictures (3.5 MB apiece at 720p,
+    /// and a texture each) go now, not when the next call replaces them.
+    pub fn clear_call(&mut self) {
+        if self.feeds.take().is_some() || !self.remote.is_empty() {
+            self.remote.clear();
+        }
     }
 
     /// `user`'s camera picture, while their camera is on and a picture has arrived.

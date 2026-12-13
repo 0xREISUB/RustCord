@@ -963,10 +963,17 @@ impl RustCord {
     /// Draws whichever settings screen is open (called every frame).
     pub fn server_settings_ui(&mut self, ctx: &egui::Context) {
         let Some(mut st) = ctx.data(|d| d.get_temp::<Ss>(state_id())) else {
+            if std::mem::take(&mut self.server_settings_shown) {
+                // Just closed: the audit log's pages (and the people they
+                // name) go with it; it loads afresh when opened anyway.
+                self.api_results.retain(|tag, _| !tag.starts_with("ss:audit"));
+                self.api_pending.retain(|tag| !tag.starts_with("ss:audit"));
+            }
             // Closed with a page's dialog up: drop its Esc guard (see `expression_pages::dialog`).
             expression_pages::release_dialog_ctx(ctx);
             return;
         };
+        self.server_settings_shown = true;
         // Logged out, or the server / channel is gone.
         if self.store.me.is_none() || !self.ss_target_alive(st.target) {
             ctx.data_mut(|d| d.remove::<Ss>(state_id()));

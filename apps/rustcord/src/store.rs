@@ -12,6 +12,48 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub const MAX_MESSAGES_PER_CHANNEL: usize = 300;
+/// How far past [`MAX_MESSAGES_PER_CHANNEL`] a channel you left may be
+/// before it is trimmed back (see `Store::compact_unviewed`).
+const COMPACT_SLACK: usize = 100;
+/// A channel no pane has drawn for this long counts as left.
+const UNVIEWED: Duration = Duration::from_secs(10);
+
+/// A page of messages (any order) merged into a sorted list in one pass:
+/// one inserted at a time, an older page moved the whole list along for
+/// each of its 50 messages. A message both have is the page's copy with
+/// the list's local plugin state (MessageLogger history) kept.
+fn merge_page(list: Vec<Message>, mut page: Vec<Message>) -> Vec<Message> {
+    page.sort_unstable_by_key(|m| m.id);
+    page.dedup_by_key(|m| m.id);
+    // Most pages are older than everything loaded, or the first.
+    if list.first().is_none_or(|first| page.last().is_some_and(|last| last.id < first.id)) {
+        page.extend(list);
+        return page;
+    }
+    let mut out = Vec::with_capacity(list.len() + page.len());
+    let (mut old, mut new) = (list.into_iter().peekable(), page.into_iter().peekable());
+    loop {
+        match (old.peek(), new.peek()) {
+            (Some(a), Some(b)) if a.id < b.id => out.extend(old.next()),
+            (Some(a), Some(b)) if a.id == b.id => {
+                let meta = old.next().map(|m| m.meta).unwrap_or_default();
+                out.extend(new.next().map(|mut m| {
+                    m.meta = meta;
+                    m
+                }));
+            }
+            (_, Some(_)) => out.extend(new.next()),
+            (Some(_), None) => out.extend(old.next()),
+            (None, None) => return out,
+        }
+    }
+}
+
+/// A message only RustCord holds (unsent, failed, or kept by MessageLogger
+/// after a delete or edit): never dropped from memory to save room.
+fn keep_message(m: &Message) -> bool {
+    m.meta.pending || m.meta.failed || m.meta.deleted || !m.meta.edit_history.is_empty()
+}
 
 /// The first possible message id of today (local midnight): messages from
 /// today are never trimmed from memory, and opening a channel loads back
@@ -268,6 +310,11 @@ impl GuildNotify {
 
 #[derive(Default)]
 pub struct Store {
+    /// The frame being drawn (0: not drawing, as in tests): what is worked
+    /// out once a frame is kept for that frame only. (Something changed
+    /// during the frame shows from the next one.)
+    pub frame: u64,
+    dm_memo: std::cell::RefCell<Option<(u64, Vec<Id>)>>,
     pub me: Option<User>,
     /// Gateway session (button / select interactions need it).
     pub session_id: Option<String>,
@@ -821,6 +868,10 @@ impl Store {
         self.voice_status.remove(&id);
         self.voice_live.remove(&id);
         self.lurking.remove(&id);
+        // Its members and member lists: kept for good before, a server left.
+        self.members.retain(|(g, _), _| *g != id);
+        self.members_requested.retain(|(g, _)| *g != id);
+        self.member_lists.retain(|(g, _), _| *g != id);
         if self.events.remove(&id).is_some() {
             self.events_version += 1;
         }
@@ -1354,15 +1405,16 @@ impl Store {
 
         let mut cats: Vec<&Channel> = chans.iter().copied().filter(|c| c.kind == channel_kind::GUILD_CATEGORY).collect();
         cats.sort_by_key(|c| (c.position, c.id));
-        for cat in cats {
-            let mut children: Vec<&Channel> = chans
-                .iter()
-                .copied()
-                .filter(|c| c.parent_id == Some(cat.id) && can_view(c))
-                .collect();
-            if children.is_empty() {
-                continue;
+        // Each category's channels, in one pass (not one pass over every
+        // channel per category, each frame).
+        let mut by_parent: HashMap<Id, Vec<&Channel>> = HashMap::new();
+        for c in chans.iter().copied().filter(|c| c.kind != channel_kind::GUILD_CATEGORY) {
+            if let Some(p) = c.parent_id.filter(|_| can_view(c)) {
+                by_parent.entry(p).or_default().push(c);
             }
+        }
+        for cat in cats {
+            let Some(mut children) = by_parent.remove(&cat.id) else { continue };
             children.sort_by_key(order);
             rows.push(ChannelRow::Category { id: cat.id, name: Self::channel_label(cat) });
             rows.extend(children.into_iter().flat_map(&row));
@@ -1370,8 +1422,23 @@ impl Store {
         rows
     }
 
-    /// DMs and group DMs, most recently active first.
+    /// DMs and group DMs, most recently active first. Worked out once a
+    /// frame (see [`Self::frame`]): the rail, the DM list and its pinned
+    /// group each asked, and each went through every channel of every server.
     pub fn dm_list(&self) -> Vec<Id> {
+        if self.frame != 0 {
+            if let Some((_, list)) = self.dm_memo.borrow().as_ref().filter(|(f, _)| *f == self.frame) {
+                return list.clone();
+            }
+        }
+        let list = self.dm_list_now();
+        if self.frame != 0 {
+            *self.dm_memo.borrow_mut() = Some((self.frame, list.clone()));
+        }
+        list
+    }
+
+    fn dm_list_now(&self) -> Vec<Id> {
         let mut dms: Vec<&Channel> = self
             .channels
             .values()
@@ -2244,16 +2311,48 @@ impl Store {
         if self.messages.len() <= MAX_LOADED_CHANNELS {
             return;
         }
-        let keep = |m: &Message| m.meta.pending || m.meta.failed || m.meta.deleted || !m.meta.edit_history.is_empty();
         let mut victims: Vec<(Instant, Id)> = self
             .messages
             .iter()
-            .filter(|(id, cm)| **id != channel && !cm.loading && !cm.list.iter().any(keep))
+            .filter(|(id, cm)| **id != channel && !cm.loading && !cm.list.iter().any(keep_message))
             .map(|(id, cm)| (cm.viewed.unwrap_or(now), *id))
             .collect();
         victims.sort();
         for (_, id) in victims.into_iter().take(self.messages.len() - MAX_LOADED_CHANNELS) {
             self.messages.remove(&id);
+        }
+    }
+
+    /// Channels not drawn for [`UNVIEWED`] that history was scrolled back in keep
+    /// only their newest [`MAX_MESSAGES_PER_CHANNEL`] (more come back a page
+    /// at a time if you scroll up there again). Scrolling back used to keep
+    /// every page loaded for as long as the channel stayed in memory. Kept
+    /// all the same: today's messages, everything from `anchor` on (where
+    /// you left the channel: going back there would otherwise page through
+    /// history to find it again) and from the oldest unsent or
+    /// MessageLogger-kept message on. Only channels [`COMPACT_SLACK`] over
+    /// the cap are looked at, so this is next to free when called often.
+    pub fn compact_unviewed(&mut self, anchor: impl Fn(Id) -> Option<Id>) {
+        let today = today_start_id();
+        let now = Instant::now();
+        for (&id, cm) in self.messages.iter_mut() {
+            // (Any pane drawing a channel marks it viewed each frame: the main
+            // chat, a thread or call chat beside it, a DM preview.)
+            let shown = cm.viewed.is_some_and(|v| now.saturating_duration_since(v) < UNVIEWED);
+            if shown || cm.loading || cm.list.len() <= MAX_MESSAGES_PER_CHANNEL + COMPACT_SLACK {
+                continue;
+            }
+            let mut cut = (cm.list.len() - MAX_MESSAGES_PER_CHANNEL).min(cm.list.partition_point(|m| m.id < today));
+            if let Some(a) = anchor(id) {
+                cut = cut.min(cm.list.partition_point(|m| m.id < a));
+            }
+            if let Some(k) = cm.list.iter().position(keep_message) {
+                cut = cut.min(k);
+            }
+            if cut > 0 {
+                cm.list.drain(..cut);
+                cm.has_more = true;
+            }
         }
     }
 
@@ -2293,11 +2392,16 @@ impl Store {
             Ok(i) => cm.list[i] = m,
             Err(i) => cm.list.insert(i, m),
         }
-        // Bounded, but today's messages always stay.
-        if cm.list.len() > MAX_MESSAGES_PER_CHANNEL {
+        // Bounded, but today's messages always stay, and so does anything
+        // from the oldest unsent or MessageLogger-kept message on. Not in a
+        // channel on screen: you may be reading what scrolling back loaded
+        // (`compact_unviewed` trims it once you have left).
+        let shown = cm.viewed.is_some_and(|v| v.elapsed() < UNVIEWED);
+        if cm.list.len() > MAX_MESSAGES_PER_CHANNEL && !shown {
             let today = today_start_id();
-            let older = cm.list.iter().take_while(|m| m.id < today).count();
-            let extra = (cm.list.len() - MAX_MESSAGES_PER_CHANNEL).min(older);
+            let older = cm.list.partition_point(|m| m.id < today);
+            let kept = cm.list.iter().position(keep_message).unwrap_or(usize::MAX);
+            let extra = (cm.list.len() - MAX_MESSAGES_PER_CHANNEL).min(older).min(kept);
             if extra > 0 {
                 cm.list.drain(..extra);
                 cm.has_more = true;
@@ -2336,17 +2440,7 @@ impl Store {
         cm.loading = false;
         cm.stale = false;
         cm.error = None;
-        for m in msgs {
-            match cm.list.binary_search_by_key(&m.id, |x| x.id) {
-                // Keep local plugin state (MessageLogger history) on refetch.
-                Ok(i) => {
-                    let meta = std::mem::take(&mut cm.list[i].meta);
-                    cm.list[i] = m;
-                    cm.list[i].meta = meta;
-                }
-                Err(i) => cm.list.insert(i, m),
-            }
-        }
+        cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
     }
 
     /// Name colour from the highest coloured role, like Discord.
@@ -3196,5 +3290,41 @@ mod tests {
         store.scheduled_event_delete(&json!({ "id": "2", "guild_id": "500" }));
         assert!(store.guild_events(Id(500)).is_empty());
         assert!(!store.events.contains_key(&Id(500)));
+    }
+
+    fn page(ids: &[u64]) -> Vec<Message> {
+        ids.iter().map(|&i| Message { id: Id(i), content: format!("v{i}"), ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn pages_merge_in_one_pass_and_keep_local_state() {
+        // An older page, newest first as Discord sends it.
+        let list = merge_page(page(&[10, 11, 12]), page(&[9, 8, 7]));
+        assert_eq!(list.iter().map(|m| m.id.0).collect::<Vec<_>>(), [7, 8, 9, 10, 11, 12]);
+        // A refetch overlapping what is loaded: the fresh copy, the old local state.
+        let mut list = list;
+        list[3].meta.deleted = true;
+        let mut fresh = page(&[13, 10, 6]);
+        fresh[1].content = "edited".into();
+        let list = merge_page(list, fresh);
+        assert_eq!(list.iter().map(|m| m.id.0).collect::<Vec<_>>(), [6, 7, 8, 9, 10, 11, 12, 13]);
+        assert!(list[4].meta.deleted && list[4].content == "edited");
+    }
+
+    #[test]
+    fn channels_left_are_trimmed_back_but_not_past_where_you_were() {
+        let mut store = Store::default();
+        let n = (MAX_MESSAGES_PER_CHANNEL + COMPACT_SLACK + 50) as u64;
+        // (Ids from long ago: none of them are today's.)
+        for ch in [1, 2, 3] {
+            let cm = store.messages.entry(Id(ch)).or_default();
+            cm.list = page(&(1..=n).collect::<Vec<_>>());
+        }
+        store.messages.get_mut(&Id(1)).unwrap().viewed = Some(Instant::now());
+        store.compact_unviewed(|c| (c == Id(3)).then_some(Id(20)));
+        assert_eq!(store.messages[&Id(1)].list.len(), n as usize, "a channel on screen is left alone");
+        let two = &store.messages[&Id(2)];
+        assert_eq!((two.list.len(), two.list[0].id, two.has_more), (MAX_MESSAGES_PER_CHANNEL, Id(n - 299), true));
+        assert_eq!(store.messages[&Id(3)].list[0].id, Id(20), "kept from where you left it");
     }
 }

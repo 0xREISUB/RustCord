@@ -117,7 +117,8 @@ fn next_job(jobs: &Jobs) -> Job {
 }
 
 enum Decoded {
-    Pending,
+    /// Queued or decoding; when it was last asked for.
+    Pending(Instant),
     /// The pixels, and when they were last asked for.
     Ready(Arc<egui::ColorImage>, Instant),
     Failed(String),
@@ -129,6 +130,13 @@ enum Decoded {
 /// dozens, 13 MB apiece for big attachments) used to stay for good; now it
 /// goes after this long unasked-for, and is decoded again if it comes back.
 const DECODED_TTL: Duration = Duration::from_secs(12);
+
+/// A queued picture nobody has asked for in this long (it scrolled out of
+/// view, its popout closed) is skipped instead of decoded: a channel
+/// scrolled through quickly queued every picture it passed, and the two
+/// decoders worked through all of them after the fact. Asked for again, it
+/// is queued again.
+const UNWANTED_AFTER: Duration = Duration::from_secs(2);
 
 /// The decoded-pictures cache, for [`drop_stale_decoded`].
 static DECODED: std::sync::OnceLock<Arc<Mutex<HashMap<String, Decoded>>>> = std::sync::OnceLock::new();
@@ -214,6 +222,20 @@ impl FastImages {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
                 let (uri, bytes, hint) = next_job(&jobs);
+                let wanted = cache.lock().is_ok_and(|mut c| match c.get(&uri) {
+                    Some(Decoded::Pending(asked)) if asked.elapsed() < UNWANTED_AFTER => true,
+                    Some(Decoded::Pending(_)) => {
+                        c.remove(&uri);
+                        false
+                    }
+                    _ => false,
+                });
+                if !wanted {
+                    // (One still on screen that went unasked only because no
+                    // frame was drawn asks again on the next and is queued again.)
+                    ctx.request_repaint();
+                    continue;
+                }
                 let decoded = survive_panic("picture", || {
                     if is_svg(&uri) {
                         return crate::svg::rasterize(&bytes, hint);
@@ -238,7 +260,7 @@ impl FastImages {
                     Err(e) => Decoded::Failed(e),
                 };
                 if let Ok(mut c) = cache.lock() {
-                    if matches!(c.get(&uri), Some(Decoded::Pending)) {
+                    if matches!(c.get(&uri), Some(Decoded::Pending(_))) {
                         c.insert(uri, decoded);
                     }
                 }
@@ -269,14 +291,17 @@ impl ImageLoader for FastImages {
                 *asked = Instant::now();
                 return Ok(ImagePoll::Ready { image: img.clone() });
             }
-            Some(Decoded::Pending) => return Ok(ImagePoll::Pending { size: None }),
+            Some(Decoded::Pending(asked)) => {
+                *asked = Instant::now();
+                return Ok(ImagePoll::Pending { size: None });
+            }
             Some(Decoded::Failed(e)) => return Err(LoadError::Loading(e.clone())),
             None => {}
         }
         match ctx.try_load_bytes(uri)? {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
-                self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
+                self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending(Instant::now()));
                 let (queue, ready) = &*self.jobs;
                 queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes), hint));
                 ready.notify_one();
@@ -289,11 +314,18 @@ impl ImageLoader for FastImages {
         if let Ok(mut c) = self.cache.lock() {
             c.remove(uri);
         }
+        // (And its queued copy of the file, if it was still waiting.)
+        if let Ok(mut q) = self.jobs.0.lock() {
+            q.retain(|(u, _, _)| u != uri);
+        }
     }
 
     fn forget_all(&self) {
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
+        }
+        if let Ok(mut q) = self.jobs.0.lock() {
+            q.clear();
         }
     }
 
@@ -309,7 +341,10 @@ impl ImageLoader for FastImages {
 /// `video`), which frame of the clip it currently holds.
 struct Texture {
     handle: egui::TextureHandle,
+    /// For its time-out: moved on by time with nothing drawn (see `sweep`).
     used: Instant,
+    /// When it was really last drawn (for [`drop_used_between`]).
+    seen: Instant,
     frame: Option<usize>,
 }
 
@@ -326,9 +361,42 @@ pub struct LruTextures {
     last_sweep: Mutex<Instant>,
 }
 
+/// The texture cache, for [`drop_used_between`].
+static TEXTURES: std::sync::OnceLock<Arc<LruTextures>> = std::sync::OnceLock::new();
+
+/// Drop what was last used within the `stretches` (from, to) and not since:
+/// the pictures of menus, popouts or players that have just closed (see
+/// `decompress`). What is on screen now was drawn after them, so it stays.
+/// Emoji keep their long time-out, so pickers still open at once, and so do
+/// files that aren't on disk (attachments, and files too big for it), which
+/// would otherwise have to be downloaded again. Decoded clips are left to
+/// their own release (`video::release_idle`, 10 s without playing): one can
+/// be in use with no texture drawn (a profile effect between its layers).
+/// Returns the textures dropped.
+pub fn drop_used_between(ctx: &egui::Context, stretches: &[(Instant, Instant)]) -> usize {
+    let within = |t: Instant| stretches.iter().any(|&(from, to)| t >= from && t <= to);
+    if let Some(cache) = DECODED.get() {
+        if let Ok(mut c) = cache.lock() {
+            c.retain(|uri, d| !matches!(d, Decoded::Ready(_, asked) if within(*asked) && !is_emoji(uri)));
+        }
+    }
+    if let Some(cache) = FILES.get() {
+        let on_disk = crate::paths::cache_dir().is_some();
+        if let Ok(mut c) = cache.lock() {
+            c.retain(|url, e| {
+                !matches!(e, Entry::Ready(bytes, _, used)
+                    if within(*used) && on_disk && keep_on_disk(url) && bytes.len() <= DISK_MAX_FILE && !is_emoji(url))
+            });
+        }
+    }
+    let Some(textures) = TEXTURES.get() else { return 0 };
+    textures.evict(ctx, |uri, tex| !is_emoji(uri) && within(tex.seen), false)
+}
+
 impl LruTextures {
     pub fn install(ctx: &egui::Context) {
-        ctx.add_texture_loader(Arc::new(Self { cache: Default::default(), last_sweep: Mutex::new(Instant::now()) }));
+        let textures = TEXTURES.get_or_init(|| Arc::new(Self { cache: Default::default(), last_sweep: Mutex::new(Instant::now()) }));
+        ctx.add_texture_loader(textures.clone());
     }
 
     fn forget_decoded(ctx: &egui::Context, uri: &str) {
@@ -360,15 +428,22 @@ impl LruTextures {
         }
         drop_stale_decoded();
         crate::video::release_idle();
+        // Emoji are small and come back all the time (pickers, reactions):
+        // kept much longer so pickers open at once.
+        self.evict(ctx, |uri, tex| tex.used.elapsed() >= if is_emoji(uri) { EMOJI_TTL } else { TEXTURE_TTL }, true);
+    }
+
+    /// Free the textures `drop` picks, and (`clips`) the decoded animations
+    /// behind them that no texture left still shows. Returns how many went.
+    fn evict(&self, ctx: &egui::Context, drop: impl Fn(&str, &Texture) -> bool, clips: bool) -> usize {
+        let mut gone = 0;
         let mut gone_clips = HashSet::new();
         let still_used: HashSet<String> = {
             let mut cache = self.cache.lock().expect("textures");
             cache.retain(|(uri, _), tex| {
-                // Emoji are small and come back all the time (pickers,
-                // reactions): keep them much longer so pickers open at once.
-                let ttl = if is_emoji(uri) { EMOJI_TTL } else { TEXTURE_TTL };
-                let keep = tex.used.elapsed() < ttl;
+                let keep = !drop(uri, tex);
                 if !keep {
+                    gone += 1;
                     if tex.frame.is_some() {
                         gone_clips.insert(uri.clone());
                     } else if let Some(b) = gif_base(uri) {
@@ -379,9 +454,12 @@ impl LruTextures {
             });
             cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
         };
-        for b in gone_clips.difference(&still_used) {
-            Self::forget_decoded(ctx, b);
+        if clips {
+            for b in gone_clips.difference(&still_used) {
+                Self::forget_decoded(ctx, b);
+            }
         }
+        gone
     }
 }
 
@@ -411,7 +489,7 @@ impl TextureLoader for LruTextures {
             let mut cache = self.cache.lock().expect("textures");
             match cache.get_mut(&key) {
                 Some(tex) => {
-                    tex.used = Instant::now();
+                    (tex.used, tex.seen) = (Instant::now(), Instant::now());
                     Some((SizedTexture::from_handle(&tex.handle), tex.frame))
                 }
                 None => None,
@@ -451,7 +529,7 @@ impl TextureLoader for LruTextures {
             ImagePoll::Ready { image } => {
                 let handle = ctx.load_texture(base, image, options);
                 let texture = SizedTexture::from_handle(&handle);
-                self.cache.lock().expect("textures").insert(key, Texture { handle, used: Instant::now(), frame });
+                self.cache.lock().expect("textures").insert(key, Texture { handle, used: Instant::now(), seen: Instant::now(), frame });
                 // The pixels are on the GPU now: drop the decoded copy. An
                 // animation keeps its decoded frames until `sweep` frees it.
                 if frame.is_none() && gif_base(uri).is_none() {
@@ -763,6 +841,11 @@ impl BytesLoader for NetImages {
                 }
             }
             let _permit = permits.acquire_owned().await;
+            // Forgotten while it waited its turn (its popout closed, the
+            // memory flush): nothing to fetch it for.
+            if !cache.lock().is_ok_and(|c| matches!(c.get(&url), Some(Entry::Pending))) {
+                return;
+            }
             let sent = std::time::Instant::now();
             let result = async {
                 let mut resp = client.get(&url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
@@ -820,14 +903,18 @@ impl BytesLoader for NetImages {
             if let Ok(mut c) = cache.lock() {
                 // Only store if nobody called forget() in the meantime.
                 if matches!(c.get(&url), Some(Entry::Pending)) {
-                    c.insert(url, entry);
+                    c.insert(url.clone(), entry);
                 }
-                // Keep within budget: drop the least recently used files.
+                // Keep within budget: drop the least recently used files, but
+                // never the one that just came. A file over three quarters of
+                // the budget (36-64 MB) used to drop itself here before its
+                // decoder could take it, and was downloaded again, endlessly.
                 let size = |e: &Entry| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 };
                 let mut total: usize = c.values().map(size).sum();
                 if total > BYTES_BUDGET {
                     let mut by_age: Vec<(Instant, String, usize)> = c
                         .iter()
+                        .filter(|(k, _)| **k != url)
                         .filter_map(|(k, e)| if let Entry::Ready(b, _, t) = e { Some((*t, k.clone(), b.len())) } else { None })
                         .collect();
                     by_age.sort_by_key(|(t, _, _)| *t);

@@ -532,8 +532,23 @@ pub fn cameras() -> Vec<CameraDevice> {
 pub struct CameraFeeds {
     sinks: Mutex<std::collections::HashMap<u64, video_receive::VideoSink>>,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Cameras hidden on this screen ("Disable Video"): not decoded at all.
+    hidden: Mutex<std::collections::HashSet<u64>>,
 }
 impl CameraFeeds {
+    /// Whose cameras are hidden on this screen: their pictures are no longer
+    /// decrypted or decoded, and the server is asked to stop sending them
+    /// (op 15 at quality 0, as Discord web does). Shown again, a fresh
+    /// keyframe is asked for.
+    pub fn set_hidden(&self, users: impl IntoIterator<Item = u64>) {
+        *self.hidden.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = users.into_iter().collect();
+    }
+    pub(crate) fn is_hidden(&self, user: u64) -> bool {
+        self.hidden.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&user)
+    }
+    pub(crate) fn hidden_users(&self) -> Vec<u64> {
+        self.hidden.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied().collect()
+    }
     /// Called (from any thread) whenever a new picture is ready. Set it right after
     /// connecting: cameras that appeared earlier don't use it.
     pub fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {

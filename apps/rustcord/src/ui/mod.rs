@@ -1356,12 +1356,30 @@ fn elide_emoji_line<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32, custo
     format!("{}…", head.trim_end()).into()
 }
 
-/// Discord's blurred preview for a picture, as a small texture (cached per preview).
+/// Blurred previews kept (a few KB each): past this many, the ones shown
+/// longest ago go. They used to stay for the whole session, one for every
+/// picture ever scrolled past.
+const THUMBS_KEPT: usize = 256;
+
+/// Discord's blurred preview for a picture, as a small texture (cached per
+/// preview, see [`THUMBS_KEPT`]).
 fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::TextureHandle> {
     use base64::Engine;
-    let id = egui::Id::new(("thumbhash", placeholder));
-    if let Some(known) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
-        return known;
+    use std::collections::HashMap;
+    type Thumbs = HashMap<String, (Option<egui::TextureHandle>, u64)>;
+    static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
+    let pass = ctx.cumulative_pass_nr();
+    let mut thumbs = THUMBS.lock().unwrap_or_else(|e| e.into_inner());
+    let thumbs = thumbs.get_or_insert_with(HashMap::new);
+    if let Some((known, shown)) = thumbs.get_mut(placeholder) {
+        *shown = pass;
+        return known.clone();
+    }
+    if thumbs.len() >= THUMBS_KEPT {
+        let mut by_age: Vec<u64> = thumbs.values().map(|(_, shown)| *shown).collect();
+        by_age.sort_unstable();
+        let cut = by_age[THUMBS_KEPT / 4];
+        thumbs.retain(|_, (_, shown)| *shown > cut);
     }
     let texture = base64::engine::general_purpose::STANDARD
         .decode(placeholder.trim_end_matches('='))
@@ -1370,7 +1388,7 @@ fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::Texture
         .and_then(|hash| thumbhash::thumb_hash_to_rgba(&hash).ok())
         .filter(|(w, h, rgba)| *w > 0 && *h > 0 && rgba.len() == w * h * 4)
         .map(|(w, h, rgba)| ctx.load_texture(format!("thumbhash-{placeholder}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::LINEAR));
-    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    thumbs.insert(placeholder.to_string(), (texture.clone(), pass));
     texture
 }
 

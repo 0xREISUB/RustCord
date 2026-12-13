@@ -2031,9 +2031,11 @@ impl RustCord {
                 ui.set_width(ui.available_width());
                 let width = ui.available_width().round();
                 let origin = ui.max_rect().top();
+                // Taken out and put back at the end of the list: one map for
+                // the channel, not a copy of it every frame.
                 let (cached_w, mut heights) = ui
-                    .data(|d| d.get_temp::<(f32, std::sync::Arc<HashMap<Id, f32>>)>(heights_id))
-                    .map(|(w, h)| (w, (*h).clone()))
+                    .data_mut(|d| d.remove_temp::<(f32, std::sync::Arc<HashMap<Id, f32>>)>(heights_id))
+                    .map(|(w, h)| (w, std::sync::Arc::try_unwrap(h).unwrap_or_else(|h| (*h).clone())))
                     .unwrap_or_default();
                 if cached_w != width {
                     heights.clear();
@@ -2119,6 +2121,9 @@ impl RustCord {
                 let now = ui.input(|i| i.time);
                 let mut jumped = false;
                 let mut prev: Option<&Message> = None;
+                // The previous row's day, so each row's time is parsed and
+                // moved to local time once a frame, not twice.
+                let mut prev_day: Option<Option<chrono::NaiveDate>> = None;
                 // Rows start on whole points from the top of the list and take whole
                 // points, so a row lays out the same at every scroll position and the
                 // list's height never depends on where it is scrolled to. Pinned to the
@@ -2139,7 +2144,7 @@ impl RustCord {
                         continue;
                     }
                     let day = local_day(&m.timestamp);
-                    let new_day = prev.map(|p| local_day(&p.timestamp)) != Some(day);
+                    let new_day = prev_day != Some(day);
                     let unread_here = marker == Some(m.id);
                     let grouped = !new_day
                         && !unread_here
@@ -2188,6 +2193,7 @@ impl RustCord {
                             // top, which `allocate_space` would add).
                             ui.add_space(h);
                             prev = Some(m);
+                            prev_day = Some(day);
                             continue;
                         }
                     }
@@ -2246,6 +2252,7 @@ impl RustCord {
                         heights.insert(m.id, ui.cursor().top() - start);
                     }
                     prev = Some(m);
+                    prev_day = Some(day);
                 }
                 if moving {
                     ui.ctx().request_repaint();

@@ -20,6 +20,7 @@ mod backdrop;
 mod backend;
 mod browser_locale;
 mod dates;
+mod decompress;
 mod demo;
 mod diagnostics;
 mod emoji;
