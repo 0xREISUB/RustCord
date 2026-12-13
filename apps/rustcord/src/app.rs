@@ -410,6 +410,9 @@ pub struct RustCord {
     /// Answers to `api()` calls by tag, and the tags still in flight.
     pub api_results: HashMap<String, Result<Value, String>>,
     pub api_pending: HashSet<String>,
+    /// Tags asked for again with `api_refresh`: a failed answer leaves the
+    /// one on screen.
+    pub api_refreshing: HashSet<String>,
     pub profile_requested: HashSet<(Id, Option<Id>)>,
     /// User panel mic / headphone buttons.
     pub self_mute: bool,
@@ -474,7 +477,12 @@ pub struct RustCord {
     /// Quests page: "Claimed Quests" tab instead of "All Quests".
     pub quests_claimed_tab: bool,
     pub shop: Option<Result<discord::commerce::Shop, String>>,
+    /// Your subscriptions, as `ui::nitro` last loaded them (Nitro Home,
+    /// and whether custom emoji are yours to use).
     pub nitro: Option<Result<Vec<discord::commerce::Subscription>, String>>,
+    /// When RustCord last had Discord look for perks it hasn't granted yet
+    /// (see `ui::nitro`).
+    pub nitro_perk_sync: Option<std::time::Instant>,
     /// A video quest playing in the in-app player.
     pub quest_video: Option<crate::quest_video::QuestVideo>,
     /// The voice channel you are in (or joining).
@@ -858,6 +866,7 @@ impl RustCord {
             gif_trending: None,
             api_results: HashMap::new(),
             api_pending: HashSet::new(),
+            api_refreshing: HashSet::new(),
             profile_requested: HashSet::new(),
             self_mute,
             self_deaf,
@@ -892,6 +901,7 @@ impl RustCord {
             quests_claimed_tab: false,
             shop: None,
             nitro: None,
+            nitro_perk_sync: None,
             quest_video: None,
             voice: None,
             calls: Default::default(),
@@ -1509,6 +1519,7 @@ impl RustCord {
         self.guild_profiles.clear();
         self.api_results.clear();
         self.api_pending.clear();
+        self.api_refreshing.clear();
         self.apps.clear();
         self.apps_requested.clear();
         self.member_windows.clear();
@@ -1521,6 +1532,7 @@ impl RustCord {
         self.quests = None;
         self.shop = None;
         self.nitro = None;
+        self.nitro_perk_sync = None;
         self.orbs = None;
     }
 
@@ -1927,7 +1939,6 @@ impl RustCord {
                 Err(e) => log::warn!("quests: {e}"),
             },
             Event::Shop(result) => self.shop = Some(result),
-            Event::Nitro(result) => self.nitro = Some(result),
             Event::Voice(gen, e) => self.on_voice_event(gen, e),
             Event::Camera(result) => self.on_camera(result),
             Event::CameraFeeds(feeds) => self.camera.set_feeds(feeds),
@@ -1949,6 +1960,16 @@ impl RustCord {
             Event::Api { tag, result } if tag.starts_with(crate::ui::guild_pages::EVENT_COUNT_TAG) => self.event_count_loaded(&tag, result),
             Event::Api { tag, result } => {
                 self.api_pending.remove(&tag);
+                // A refresh that failed leaves what was shown on screen.
+                if self.api_refreshing.remove(&tag) && self.api_results.get(&tag).is_some_and(Result::is_ok) {
+                    if let Err(e) = &result {
+                        log::warn!("{tag}: {e}");
+                        return;
+                    }
+                }
+                if tag == crate::ui::nitro::SUBSCRIPTIONS {
+                    self.nitro = Some(result.clone().and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())));
+                }
                 let settings = tag == "us:settings";
                 if settings {
                     // Asked again later, waiting longer each time (30 s up to 10 min).
@@ -2899,6 +2920,7 @@ impl RustCord {
                     "settings-about" => SettingsTab::About,
                     "settings-messaging" => SettingsTab::Messaging,
                     "settings-privacy" => SettingsTab::DataPrivacy,
+                    "settings-nitro" => SettingsTab::Nitro,
                     "settings-boost" => SettingsTab::ServerBoost,
                     "settings-subscriptions" => SettingsTab::Subscriptions,
                     "settings-gifts" => SettingsTab::GiftInventory,
@@ -3324,6 +3346,15 @@ impl RustCord {
         self.api_results.remove("us:acct");
         self.api_pending.insert("us:acct".to_string());
         self.backend.send(Command::Account { tag: "us:acct".into(), method, path, body, mfa });
+    }
+
+    /// GET `path` under `tag` again, keeping the answer RustCord has on
+    /// screen until the new one comes (and if the new one fails).
+    pub fn api_refresh(&mut self, tag: &str, path: impl Into<String>) {
+        if self.api_pending.insert(tag.to_string()) {
+            self.api_refreshing.insert(tag.to_string());
+            self.backend.send(Command::Api { tag: tag.to_string(), method: reqwest::Method::GET, path: path.into(), body: None });
+        }
     }
 
     /// GET `path` under `tag` unless it's loaded or loading already.

@@ -1399,11 +1399,6 @@ impl Http {
         Ok(serde_json::from_value(v)?)
     }
 
-    pub async fn subscriptions(&self) -> Result<Vec<crate::commerce::Subscription>> {
-        let v = self.request(Method::GET, "/users/@me/billing/subscriptions", None).await?;
-        Ok(serde_json::from_value(v)?)
-    }
-
     /// GIF search / trending, as MP4 clips (`src` and `preview`): Discord's own
     /// picker asks for video too (webm). A clip is a fraction of the GIF
     /// file's size, and Windows decodes it on the GPU.

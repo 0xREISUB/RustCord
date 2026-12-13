@@ -194,7 +194,9 @@ pub fn member_list_id(everyone: u64, overwrites: &[discord::model::PermissionOve
     murmur3(entries.join(",").as_bytes()).to_string()
 }
 
-fn murmur3(bytes: &[u8]) -> u32 {
+/// murmur3 (x86, 32-bit, seed 0), as Discord hashes member list ids and
+/// experiment names.
+pub fn murmur3(bytes: &[u8]) -> u32 {
     let mix = |n: u32| n.wrapping_mul(0xcc9e2d51).rotate_left(15).wrapping_mul(0x1b873593);
     let mut hash = 0u32;
     let chunks = bytes.chunks_exact(4);
@@ -359,6 +361,8 @@ pub struct Store {
     pub event_counts: HashMap<Id, u64>,
     /// Bumped on every change to `events` or `event_counts`.
     pub events_version: u64,
+    /// The account's experiment variants, from READY.
+    pub apex: crate::apex::Experiments,
 }
 
 /// See [`Store::guild_voice_users`].
@@ -516,6 +520,7 @@ impl Store {
         }
         self.session_id = d["session_id"].as_str().map(str::to_string);
         let me = self.me_id();
+        self.apex = crate::apex::Experiments::from_ready(&d["apex_experiments"], me);
 
         // The compact READY lists everyone once; DMs, friends and members
         // then name them by ID.

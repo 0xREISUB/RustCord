@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod apex;
 mod app;
 mod cache;
 mod clipboard;
@@ -49,6 +50,7 @@ mod markdown;
 mod media_copy;
 mod store;
 mod style;
+mod svg;
 mod system_fonts;
 mod ui;
 mod updater;

@@ -252,6 +252,14 @@ fn tops_id() -> egui::Id {
     egui::Id::new("settings_section_tops")
 }
 
+/// Scroll Settings → Appearance to its Streamer Mode section when it's next drawn.
+pub(super) fn jump_to_streamer_mode(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(jump_id(), STREAMER_MODE_SECTION));
+}
+
+/// Streamer Mode's section on the Appearance page.
+const STREAMER_MODE_SECTION: usize = 7;
+
 /// One line of text from `left` (its middle at `y`), ending in "…" where it
 /// would pass `max_w` (the sidebar's labels in a narrow window). Its width.
 fn text_line(ui: &Ui, left: f32, y: f32, text: &str, font: FontId, color: Color32, max_w: f32) -> f32 {
@@ -937,15 +945,8 @@ impl RustCord {
                         nav_icon(ui, p.icon, pos2(row.left() + 18.0, row.center().y), fg);
                         text_line(ui, row.left() + 40.0, row.center().y, crate::i18n::tr(p.label), if selected { crate::style::medium(16.0) } else { FontId::proportional(16.0) }, fg, row.width() - 44.0);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            if p.tab == SettingsTab::Nitro {
-                                // Like Discord: Nitro is a page of the app, not of settings.
-                                close = true;
-                                self.select_guild(None);
-                                self.open_store_page(crate::features::StorePage::Nitro);
-                            } else {
-                                self.settings_tab = p.tab;
-                                ui.data_mut(|d| d.insert_temp(active_id, 0usize));
-                            }
+                            self.settings_tab = p.tab;
+                            ui.data_mut(|d| d.insert_temp(active_id, 0usize));
                         }
                         // Its sections: all of them while the page is open,
                         // the matching ones while searching.
@@ -1034,7 +1035,7 @@ impl RustCord {
                             SettingsTab::DataPrivacy => self.data_privacy_tab(ui, &t),
                             SettingsTab::Messaging => self.messaging_tab(ui, &t),
                             SettingsTab::Notifications => self.notifications_tab(ui, &t),
-                            SettingsTab::Nitro => {}
+                            SettingsTab::Nitro => self.nitro_tab(ui, &t),
                             SettingsTab::ServerBoost => self.boost_tab(ui, &t),
                             SettingsTab::Subscriptions => self.subscriptions_tab(ui, &t),
                             SettingsTab::GiftInventory => self.gifts_tab(ui, &t),
@@ -1067,6 +1068,9 @@ impl RustCord {
                 ui.data_mut(|d| d.insert_temp(active_id, now));
             }
         });
+        if self.settings_tab != SettingsTab::Nitro {
+            self.let_go_of_nitro_pictures(ctx);
+        }
         if close {
             self.close_settings(ctx);
         }
@@ -1074,6 +1078,7 @@ impl RustCord {
 
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         self.settings_open = false;
+        self.let_go_of_nitro_pictures(ctx);
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
             d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
@@ -2005,14 +2010,26 @@ impl RustCord {
         }
         self.billing_stub(ui, t, "Buying, moving and cancelling Boosts happens on Discord (mind the 7-day cooldown).", "Manage Boosts on discord.com", "manage your Boosts");
         subheading(ui, t, "Perks");
-        let perks: &[(&str, [&str; 3])] = &[
-            ("Emoji Slots", ["100", "150", "250"]),
-            ("Sticker Slots", ["15", "30", "60"]),
-            ("Soundboard Slots", ["24", "36", "48"]),
-            ("Stream Quality", ["720p & 60 fps", "1080p & 60 fps", "1080p & 60 fps"]),
-            ("Audio Quality", ["128 kbps", "256 kbps", "384 kbps"]),
-            ("Upload Size Limit", ["10 MB", "50 MB", "100 MB"]),
-            ("Video Stage Seats", ["50", "150", "300"]),
+        /// A cell of Discord's perk table: a value, a tick or a cross.
+        enum Perk {
+            V(&'static str),
+            Yes,
+            No,
+        }
+        use Perk::{No, Yes, V};
+        let perks: &[(&str, [Perk; 3])] = &[
+            ("Emoji Slots", [V("100"), V("150"), V("250")]),
+            ("Sticker Slots", [V("15"), V("30"), V("60")]),
+            ("Soundboard Slots", [V("24"), V("36"), V("48")]),
+            ("Stream Quality", [V("720p & 60fps"), V("1440p & 60fps"), V("1440p & 60fps")]),
+            ("Audio Quality", [V("128kbps"), V("256kbps"), V("384kbps")]),
+            ("Upload Size Limit", [V("10MB"), V("50MB"), V("100MB")]),
+            ("Video Stage Seats", [V("50"), V("150"), V("300")]),
+            ("Animated Server Icon", [Yes, Yes, Yes]),
+            ("Server Invite Background", [Yes, Yes, Yes]),
+            ("Server Banner", [No, V("Static"), V("Animated")]),
+            ("Custom Role Icons", [No, Yes, Yes]),
+            ("Custom Invite Link", [No, No, Yes]),
         ];
         Grid::new("boost_perks").num_columns(4).spacing(vec2(28.0, 12.0)).show(ui, |ui| {
             ui.label("");
@@ -2025,8 +2042,19 @@ impl RustCord {
             ui.end_row();
             for (name, levels) in perks {
                 ui.label(RichText::new(crate::i18n::tr(name)).size(15.0).color(t.header_primary));
-                for v in levels {
-                    ui.label(RichText::new(*v).size(15.0).color(t.text_normal));
+                for cell in levels {
+                    let (name, color) = match cell {
+                        V(v) => {
+                            ui.label(RichText::new(crate::i18n::tr(v)).size(15.0).color(t.text_normal));
+                            continue;
+                        }
+                        Yes => ("check", t.header_primary),
+                        No => ("cross", t.interactive_muted),
+                    };
+                    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    if let Some(src) = super::settings_icons::icon(name, color) {
+                        egui::Image::new(src).paint_at(ui, rect);
+                    }
                 }
                 ui.end_row();
             }
@@ -2035,7 +2063,8 @@ impl RustCord {
 
     fn subscriptions_tab(&mut self, ui: &mut Ui, t: &Theme) {
         section(ui, t, 0, "Subscriptions");
-        if let Some(subs) = self.billing_list(ui, t, "us:subscriptions", "/users/@me/billing/subscriptions?sync_level=1&with_gift_subscription=true") {
+        self.want_subscriptions();
+        if let Some(subs) = self.billing_list(ui, t, super::nitro::SUBSCRIPTIONS, super::nitro::SUBSCRIPTIONS_AGAIN) {
             if subs.is_empty() {
                 note(ui, t, "You have no subscriptions.");
             }
@@ -2508,7 +2537,7 @@ impl RustCord {
         section(ui, t, 6, "Search");
         self.proto_toggle(ui, t, &[6, 36], "By default, search across all my DMs", "In Discord's official apps, search all your DMs instead of only the selected one.", false, false, true);
 
-        section(ui, t, 7, "Streamer Mode");
+        section(ui, t, STREAMER_MODE_SECTION, "Streamer Mode");
         let mut changed = false;
         if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streamer_mode) {
             self.prefs.streamer_mode = v;
@@ -3923,7 +3952,7 @@ fn long_date(iso: &str) -> String {
 }
 
 /// An amount in a currency's smallest unit, as Discord's receipts show it.
-fn money(minor: i64, currency: &str) -> String {
+pub(super) fn money(minor: i64, currency: &str) -> String {
     let code = currency.to_ascii_uppercase();
     // (Discord's own currency: whole Orbs.)
     if code == "DISCORD_ORB" {

@@ -127,8 +127,6 @@ pub enum Command {
     /// Accept a quest (with its sealed traffic metadata), then refresh.
     EnrollQuest { quest: Id, sealed: Option<String> },
     FetchShop,
-    /// Nitro subscriptions (for Nitro Home).
-    FetchNitro,
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
     VoiceState { guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool },
@@ -316,7 +314,6 @@ pub enum Event {
     /// Quests and the Orbs balance (None if that call failed).
     Quests(Result<(discord::commerce::QuestList, Option<u64>), String>),
     Shop(Result<discord::commerce::Shop, String>),
-    Nitro(Result<Vec<discord::commerce::Subscription>, String>),
     /// Answer to `Command::Api`.
     Api { tag: String, result: Result<serde_json::Value, String> },
     /// Something happened in the voice call (with its `VoiceConnect` generation).
@@ -1672,12 +1669,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
 
-            Command::FetchNitro => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    em.emit(Event::Nitro(http.subscriptions().await.map_err(|e| format!("{e:#}"))));
-                });
-            }
             Command::LeaveGuild(guild) => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {

@@ -951,6 +951,8 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
 
 impl RustCord {
     pub fn chat_ui(&mut self, ui: &mut Ui) {
+        super::nitro_home::let_go_unless_shown(ui.ctx());
+        super::nitro_subscriber::let_go_unless_shown(ui.ctx());
         // A thread RustCord had to fetch before opening it.
         match self.api_take("open-thread") {
             Some(Ok(v)) => {

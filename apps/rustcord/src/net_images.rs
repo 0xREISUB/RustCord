@@ -40,10 +40,34 @@ enum Entry {
     Failed(String, Instant),
 }
 
-/// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`): the server
+/// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`, `#fit=`): the server
 /// never sees it, so cache and fetch by the URL without it.
 fn without_fragment(uri: &str) -> &str {
     uri.split('#').next().unwrap_or(uri)
+}
+
+/// A downloaded SVG, drawn by [`crate::svg`] at the size it's shown at.
+fn is_svg(uri: &str) -> bool {
+    without_fragment(uri).split('?').next().unwrap_or(uri).ends_with(".svg")
+}
+
+/// `#fit=<w>x<h>`: a picture drawn at most that big (in pixels), however big
+/// the file is. It's decoded, then shrunk to just cover that size, so a 4560 px
+/// wide banner shown 1200 px wide doesn't take 28 MB of RAM and more on the GPU.
+fn fit_of(uri: &str) -> Option<(u32, u32)> {
+    let (_, tweak) = uri.rsplit_once("#fit=")?;
+    let (w, h) = tweak.split_once('x')?;
+    Some((w.parse().ok().filter(|w| *w > 0)?, h.parse().ok().filter(|h| *h > 0)?))
+}
+
+/// `picture` shrunk (never grown) until it just covers `w` × `h`.
+fn shrink_to_cover(picture: image::DynamicImage, (w, h): (u32, u32)) -> image::DynamicImage {
+    let scale = (w as f32 / picture.width() as f32).max(h as f32 / picture.height() as f32);
+    if scale >= 1.0 {
+        return picture;
+    }
+    let size = |n: u32| ((n as f32 * scale).round() as u32).max(1);
+    picture.resize_exact(size(picture.width()), size(picture.height()), image::imageops::FilterType::Triangle)
 }
 
 /// Per-frame URIs of animations → the animation: `x.gif#12` → `x.gif`
@@ -57,8 +81,8 @@ fn gif_base(uri: &str) -> Option<&str> {
     base.contains(".gif").then_some(base)
 }
 
-/// Decodes downloaded images (PNG / JPEG / WebP, and the first frame of a
-/// GIF) on background threads. egui_extras decodes on the UI thread, which
+/// Decodes downloaded images (PNG / JPEG / WebP / SVG, and the first frame
+/// of a GIF) on background threads. egui_extras decodes on the UI thread, which
 /// stutters when a channel's avatars, emoji and pictures arrive at once.
 ///
 /// GIFs only ever play through the shared player (`video`, see
@@ -75,10 +99,13 @@ pub struct FastImages {
 /// Pictures waiting to be decoded. The smallest file goes first: an avatar
 /// or emoji (a few KB) no longer waits behind big pictures and banners that
 /// take a hundred times longer, as it did first come, first served.
-type Jobs = Arc<(Mutex<Vec<(String, Arc<[u8]>)>>, std::sync::Condvar)>;
+type Jobs = Arc<(Mutex<Vec<Job>>, std::sync::Condvar)>;
+
+/// A file to decode: its address, bytes, and (for an SVG) the size to draw it at.
+type Job = (String, Arc<[u8]>, SizeHint);
 
 /// The next picture to decode (the smallest), waiting for one if none is queued.
-fn next_job(jobs: &Jobs) -> (String, Arc<[u8]>) {
+fn next_job(jobs: &Jobs) -> Job {
     let (queue, ready) = &**jobs;
     let mut q = queue.lock().expect("decode queue");
     loop {
@@ -120,9 +147,19 @@ pub fn drop_stale_decoded() {
 /// Straight-alpha RGBA bytes as egui's pixels, converted where they are: a
 /// picture is never in memory twice over (a big attachment: 8 MB more for
 /// the copy, on each decoder thread).
+///
+/// The colours are premultiplied as they're stored, the way browsers do it
+/// (egui's own `from_rgba_unmultiplied` does it in linear light, which
+/// lifts faint pixels: the near-invisible dither around Discord's Nitro
+/// artwork showed as a grey box).
 pub fn rgba_into_image(size: [usize; 2], mut rgba: Vec<u8>) -> egui::ColorImage {
     for px in rgba.as_chunks_mut::<4>().0 {
-        *px = egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]).to_array();
+        let a = u16::from(px[3]);
+        if a < 255 {
+            for c in &mut px[..3] {
+                *c = ((u16::from(*c) * a + 127) / 255) as u8;
+            }
+        }
     }
     let pixels = bytemuck::allocation::try_cast_vec(rgba).unwrap_or_else(|(_, rgba)| bytemuck::cast_slice(&rgba).to_vec());
     egui::ColorImage { size, pixels }
@@ -176,9 +213,17 @@ impl FastImages {
         for i in 0..2 {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
-                let (uri, bytes) = next_job(&jobs);
+                let (uri, bytes, hint) = next_job(&jobs);
                 let decoded = survive_panic("picture", || {
-                    let rgba = decode_limited(&bytes).map_err(|e| e.to_string())?.into_rgba8();
+                    if is_svg(&uri) {
+                        return crate::svg::rasterize(&bytes, hint);
+                    }
+                    let picture = decode_limited(&bytes).map_err(|e| e.to_string())?;
+                    let rgba = match fit_of(&uri) {
+                        Some(box_size) => shrink_to_cover(picture, box_size),
+                        None => picture,
+                    }
+                    .into_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     // An avatar: its dominant colour, for profiles without a banner.
                     if crate::palette::wants(&uri) {
@@ -212,12 +257,11 @@ impl ImageLoader for FastImages {
         egui::generate_loader_id!(FastImages)
     }
 
-    fn load(&self, ctx: &egui::Context, uri: &str, _: SizeHint) -> ImageLoadResult {
+    fn load(&self, ctx: &egui::Context, uri: &str, hint: SizeHint) -> ImageLoadResult {
         let web = uri.starts_with("https://");
-        // The player's frames and SVGs aren't this loader's. (A GIF is: its first frame.)
-        let path = without_fragment(uri).split('?').next().unwrap_or(uri);
+        // The player's frames aren't this loader's. (A GIF is: its first frame.)
         let video_frame = crate::video::split_frame_uri(uri).is_some();
-        if !web || video_frame || path.ends_with(".svg") {
+        if !web || video_frame {
             return Err(LoadError::NotSupported);
         }
         match self.cache.lock().expect("decoded").get_mut(uri) {
@@ -234,7 +278,7 @@ impl ImageLoader for FastImages {
             BytesPoll::Ready { bytes, .. } => {
                 self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
                 let (queue, ready) = &*self.jobs;
-                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes)));
+                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes), hint));
                 ready.notify_one();
                 Ok(ImagePoll::Pending { size: None })
             }
@@ -829,9 +873,35 @@ mod decode_order_tests {
     fn the_smallest_picture_is_decoded_first() {
         let jobs: Jobs = Default::default();
         for (name, size) in [("banner", 900), ("avatar", 9), ("picture", 90)] {
-            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size])));
+            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size]), SizeHint::default()));
         }
         let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
         assert_eq!(order, ["avatar", "picture", "banner"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_of, shrink_to_cover};
+
+    #[test]
+    fn a_fitted_picture_shrinks_to_cover_its_box() {
+        assert_eq!(fit_of("https://cdn.discordapp.com/a.webp#fit=1600x534"), Some((1600, 534)));
+        assert_eq!(fit_of("https://cdn.discordapp.com/a.webp#still"), None);
+        assert_eq!(fit_of("https://cdn.discordapp.com/a.webp#fit=0x5"), None);
+        let banner = image::DynamicImage::new_rgba8(4560, 1520);
+        let fitted = shrink_to_cover(banner, (1600, 534));
+        // (Covering: the box's height decides here, the width runs over.)
+        assert_eq!((fitted.width(), fitted.height()), (1602, 534));
+        let small = shrink_to_cover(image::DynamicImage::new_rgba8(546, 570), (1600, 534));
+        assert_eq!((small.width(), small.height()), (546, 570));
+    }
+
+    #[test]
+    fn colours_are_premultiplied_like_a_browser_does() {
+        let image = super::rgba_into_image([3, 1], vec![255, 255, 255, 1, 200, 100, 50, 128, 10, 20, 30, 255]);
+        let px: Vec<[u8; 4]> = image.pixels.iter().map(|c| c.to_array()).collect();
+        // (In linear light the faint white would come out as 13, not 1.)
+        assert_eq!(px, vec![[1, 1, 1, 1], [100, 50, 25, 128], [10, 20, 30, 255]]);
     }
 }

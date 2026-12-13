@@ -2233,13 +2233,15 @@ impl RustCord {
             // Home (and the next start) comes back to Friends, as in Discord.
             self.last_channel.remove(&None);
         }
-        // Message Requests, Nitro Home, Shop and Quests: in-app pages.
+        // Message Requests, Nitro, Shop and Quests: in-app pages. (Discord
+        // calls Nitro "Nitro Home" for those who have it, not Basic.)
         use crate::features::StorePage;
         let requests = self.pending_message_request_badge();
+        let nitro = if self.has_tier2() { "Nitro Home" } else { "Nitro" };
         let mut open: Option<Option<StorePage>> = None;
         for (glyph, label, page, badge) in [
             (icon::MAIL, crate::i18n::tr("Message Requests"), None, requests),
-            (icon::NITRO, crate::i18n::tr("Nitro Home"), Some(StorePage::Nitro), 0),
+            (icon::NITRO, crate::i18n::tr(nitro), Some(StorePage::Nitro), 0),
             (icon::SHOP, crate::i18n::tr("Shop"), Some(StorePage::Shop), 0),
             (icon::QUESTS, crate::i18n::tr("Quests"), Some(StorePage::Quests), 0),
         ] {

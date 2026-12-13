@@ -1467,10 +1467,7 @@ impl RustCord {
                     self.backend.send(Command::FetchQuests);
                 }
             }
-            StorePage::Nitro if !matches!(self.nitro, Some(Ok(_))) => {
-                self.nitro = None;
-                self.backend.send(Command::FetchNitro);
-            }
+            StorePage::Nitro => self.load_nitro(),
             _ => {}
         }
     }
