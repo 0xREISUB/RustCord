@@ -236,7 +236,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | RAM, idle in the background | **~50 MB** working set, ~250 MB private |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
-| Installer download | **~18 MB** |
+| Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
 
 The official app and Electron-based clients run a full Chromium browser with several processes.
 Compare them yourself in Task Manager, or open RustCord's **Settings → Performance → Process Viewer**, which
@@ -610,8 +610,9 @@ It installs for your Windows account only, without administrator rights, into
 an entry in **Settings → Apps → Installed apps**. A newer installer updates RustCord in place
 and keeps your settings and login; it warns before replacing a newer version with an older one.
 
-Its last page asks whether to **keep RustCord up to date automatically** (ticked by default; also
-under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
+Its first page shows where it installs (**Change** picks another folder, with the space it needs
+and what is free) and has switches for the desktop shortcut and **Automatic updates** (on by
+default; also under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
 after it starts and every 6 hours, downloads its installer, checks it against the published
 SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
 bar restarts into it.
