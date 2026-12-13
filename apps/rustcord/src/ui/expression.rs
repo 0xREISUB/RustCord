@@ -1018,6 +1018,14 @@ impl RustCord {
         let Some(channel) = self.compose.expression.as_ref().map(|p| p.channel) else { return };
         match tab {
             ExpressionTab::Gifs => {
+                // BetterGifPicker: the GIF tab opens on your favourites each
+                // time it's entered, also after the Emoji or Stickers tab, as
+                // Vencord's patch makes Discord's picker start on "Favorites".
+                if self.rencord.enabled(rencord::plugins::better_gif_picker::ID).is_some() {
+                    if let Some(p) = self.compose.expression.as_mut() {
+                        p.gif_page = GifPage::Favourites;
+                    }
+                }
                 self.start_gif_search(channel);
                 self.want_frecency();
             }
