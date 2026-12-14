@@ -991,6 +991,13 @@ impl RustCord {
         };
         let Some(channel) = self.store.channels.get(&ch).cloned() else { return };
         let name = self.store.label(&channel);
+        // A hidden channel (ShowHiddenChannels port): header and everything
+        // after it — search, call buttons, message list, composer — are
+        // replaced by the lock screen, so nothing reaches Discord for it.
+        if self.store.is_hidden(&channel) {
+            self.hidden_lock_screen(ui, &channel);
+            return;
+        }
         self.message_select_input(ch);
 
         let (mut open_pins, mut toggle_members, mut do_search, mut toggle_profile) = (false, false, false, false);
@@ -1667,6 +1674,40 @@ impl RustCord {
     }
 
     // ---- message list ---------------------------------------------------
+
+    /// The lock screen a hidden channel opens to (ShowHiddenChannels, as
+    /// Vencord's HiddenChannelLockScreen): what kind of channel it is, plus
+    /// what Discord still sends with it (slowmode, voice bitrate).
+    fn hidden_lock_screen(&self, ui: &mut Ui, channel: &Channel) {
+        let t = &self.theme;
+        let title = if channel_kind::is_voice(channel.kind) {
+            "This is a hidden voice channel"
+        } else if channel_kind::is_forum(channel.kind) {
+            "This is a hidden forum channel"
+        } else if channel.kind == channel_kind::GUILD_ANNOUNCEMENT {
+            "This is a hidden announcement channel"
+        } else {
+            "This is a hidden text channel"
+        };
+        let mut lines = vec![crate::i18n::tr("You can't see the messages of this channel.").to_string()];
+        if channel.rate_limit_per_user > 0 {
+            lines.push(crate::i18n::trf("Slowmode: {n} s", &[("n", &channel.rate_limit_per_user)]));
+        }
+        if let Some(bitrate) = channel.bitrate.filter(|_| channel_kind::is_voice(channel.kind)) {
+            lines.push(crate::i18n::trf("Bitrate: {n} kbps", &[("n", &(bitrate / 1000))]));
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 120.0).max(24.0));
+            let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            super::paint_icon(ui.painter(), r, super::locked_icon(super::channel_icon(channel.kind)), t.text_muted);
+            ui.add_space(16.0);
+            ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            for line in &lines {
+                ui.label(RichText::new(line).size(14.0).color(t.text_muted));
+            }
+        });
+    }
 
     /// The start of a DM, as Discord shows it: avatar, name, username, "This is the
     /// beginning…", then mutual servers and Add Friend / Block.

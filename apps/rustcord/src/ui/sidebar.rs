@@ -1529,7 +1529,7 @@ impl RustCord {
             let target = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|ch| ch.guild_id == real_guild)).or_else(|| {
                 real_guild.and_then(|g| {
                     self.store.channel_rows(g).iter().find_map(|r| match r {
-                        ChannelRow::Channel { id, .. } => Some(*id),
+                        ChannelRow::Channel { id, .. } if self.store.channels.get(id).is_some_and(|c| !self.store.is_hidden(c)) => Some(*id),
                         _ => None,
                     })
                 })
@@ -1972,7 +1972,9 @@ impl RustCord {
                     // Rencord's BetterNsfwTag: a badge after an age-restricted channel's name.
                     let nsfw_tag = ch.is_some_and(|c| c.nsfw) && self.rencord.enabled("BetterNsfwTag").is_some();
                     let ex = RowExtras {
-                        private: ch.is_some_and(|c| self.store.is_private(c)),
+                        // Lock icon on anything hidden, not only what a
+                        // @everyone deny overwrite locks (ShowHiddenChannels).
+                        private: ch.is_some_and(|c| self.store.is_private(c) || self.store.is_hidden(c)),
                         can_invite,
                         can_edit: can_manage,
                         users,
@@ -1997,6 +1999,10 @@ impl RustCord {
                         invite = Some(*id);
                     } else if out.edit {
                         edit = Some(*id);
+                    } else if out.resp.clicked() && channel_kind::is_voice(*kind) && ch.is_some_and(|c| self.store.is_hidden(c)) {
+                        // A hidden voice channel (ShowHiddenChannels port):
+                        // selecting it shows the lock screen; never connect.
+                        select = Some(*id);
                     } else if out.resp.clicked() && channel_kind::is_voice(*kind) {
                         join_voice = Some(*id);
                     } else if out.resp.clicked() {
