@@ -55,6 +55,7 @@ mod store;
 mod style;
 mod svg;
 mod system_fonts;
+mod theme_files;
 mod time_query;
 mod ui;
 mod updater;

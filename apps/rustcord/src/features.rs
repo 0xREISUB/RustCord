@@ -1980,10 +1980,22 @@ impl RustCord {
     }
 
     /// Files dropped onto the window go to the current channel (a bot's
-    /// form, while open, takes them instead).
+    /// form, while open, takes them instead, and Settings → Themes takes
+    /// theme files).
     pub fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() || self.bot_modal.is_some() {
+            return;
+        }
+        if self.settings_open && self.settings_tab == crate::app::SettingsTab::Themes {
+            let (css, other): (Vec<_>, Vec<_>) = dropped.into_iter().filter_map(|f| f.path).partition(|p| crate::theme_files::is_css(p));
+            if !other.is_empty() && css.is_empty() {
+                self.theme_status = crate::i18n::tr("Only .css files are themes.").into();
+            }
+            // (Each is copied into the themes folder; the last one is switched on.)
+            for path in css {
+                self.add_theme_file(&path);
+            }
             return;
         }
         let Some(channel) = self.current_channel else { return };

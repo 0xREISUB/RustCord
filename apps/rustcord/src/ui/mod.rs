@@ -235,8 +235,8 @@ impl RustCord {
                         None => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
                     };
                     let clicked = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    if clicked && out.is_some() {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::LATEST_PAGE));
+                    if let Some(version) = out.as_deref().filter(|_| clicked) {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::release_page(version)));
                     } else {
                         update = clicked;
                     }
@@ -1079,6 +1079,20 @@ pub fn paint_theme_surface(ctx: &egui::Context, painter: &egui::Painter, rect: R
         }
         None => false,
     }
+}
+
+/// A theme's wallpaper behind everything, covering the window as CSS's
+/// `background-size: cover` does (centred, cut to the window's shape).
+pub fn paint_wallpaper(ctx: &egui::Context, picture: &egui::TextureHandle) {
+    let screen = ctx.screen_rect();
+    let size = picture.size_vec2();
+    if size.x < 1.0 || size.y < 1.0 || screen.width() < 1.0 || screen.height() < 1.0 {
+        return;
+    }
+    let scale = (screen.width() / size.x).max(screen.height() / size.y);
+    let shown = vec2(screen.width() / (size.x * scale), screen.height() / (size.y * scale));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    ctx.layer_painter(egui::LayerId::background()).image(picture.id(), screen, uv, Color32::WHITE);
 }
 
 /// [`paint_theme_surface`]'s shapes (for a slot reserved under a frame).
