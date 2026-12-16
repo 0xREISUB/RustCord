@@ -164,8 +164,10 @@ pub struct ComposeTools {
     /// You clicked away from this channel's message box: it stays without the
     /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
-    /// Discord's "Your message is too long." alert: (the message's length, the limit).
-    pub too_long: Option<(usize, usize)>,
+    /// Discord's "Your message is too long." alert: (the message's length,
+    /// the limit, and the channel whose message "Upload as File" turns into
+    /// message.txt, offered without Nitro where files may be attached).
+    pub too_long: Option<(usize, usize, Option<Id>)>,
     /// The expression picker (GIFs / Stickers / Emoji tabs) over the composer.
     pub expression: Option<ExpressionPicker>,
     /// The composer's GIF, sticker and emoji buttons this frame: a click
@@ -570,8 +572,8 @@ pub struct LocalPrefs {
     /// graphics driver drawing the frameless window out of place (see
     /// window_frame.rs), which makes it Some(true).
     pub windows_title_bar: Option<bool>,
-    /// The graphics driver ("renderer, OpenGL version") last seen drawing the
-    /// frameless window in place: no check while it stays the same.
+    /// Capture method and graphics driver last seen drawing the frameless
+    /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
     /// Discord's "Start Minimized": started at sign-in, RustCord goes
     /// straight to the tray (Windows, see autostart.rs). Kept while opening
@@ -1332,8 +1334,7 @@ impl RustCord {
     pub fn add_upload(&mut self, channel: Id, name: String, data: discord::model::UploadData, size: u64) {
         // Like Discord: no files where you can't attach them (the message
         // would be refused with "Missing Permissions" once sent).
-        let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
-        if perms.is_some_and(|p| p & discord::model::permissions::ATTACH_FILES == 0) {
+        if !self.may_attach(channel) {
             self.toast(crate::i18n::tr("You don't have permission to attach files"), true);
             return;
         }
@@ -1353,6 +1354,13 @@ impl RustCord {
             data,
             size,
         });
+    }
+
+    /// Files may be attached in `channel`: always in DMs, in a server with
+    /// Attach Files.
+    pub fn may_attach(&self, channel: Id) -> bool {
+        let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
+        perms.is_none_or(|p| p & discord::model::permissions::ATTACH_FILES != 0)
     }
 
     /// Bytes already in memory (a pasted picture).

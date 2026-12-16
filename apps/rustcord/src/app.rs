@@ -474,6 +474,8 @@ pub struct RustCord {
     pub inbox_opened_frame: u64,
     /// Bookmarks and reminders (see saved.rs).
     pub saved: crate::saved::Saved,
+    /// The Translate plugin's translations, made on this PC (see translate.rs).
+    pub translator: crate::translate::Translator,
     /// Discord refused a save over its limit: the dialog (true: reminders).
     pub saved_limit: Option<bool>,
     /// Favorites was full: the limit it hit (`ui::favorites`).
@@ -699,8 +701,8 @@ pub struct RustCord {
     pub native_frame: bool,
     /// The start-up look at where the graphics driver draws the window.
     frame_check: Option<crate::window_frame::Check>,
-    /// The graphics driver: "renderer, OpenGL version".
-    gpu: String,
+    /// Identifies the frame check and graphics driver for the saved result.
+    frame_check_key: String,
     pub apps_requested: HashSet<Id>,
     /// Channel the pointer is resting on, and since when (message prefetch).
     pub hover_prefetch: Option<(Id, Instant)>,
@@ -852,7 +854,9 @@ impl RustCord {
         }
         // As main.rs made the window.
         let native_frame = cfg!(windows) && prefs.windows_title_bar == Some(true);
-        let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != gpu;
+        // Recheck drivers previously cleared by PrintWindow alone (#440).
+        let frame_check_key = format!("screen: {gpu}");
+        let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != frame_check_key;
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
         let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
@@ -1005,6 +1009,7 @@ impl RustCord {
             inbox: None,
             inbox_opened_frame: 0,
             saved: Default::default(),
+            translator: Default::default(),
             saved_limit: None,
             favorites_limit: None,
             favorites_menu: None,
@@ -1138,7 +1143,7 @@ impl RustCord {
             see_through: false,
             native_frame,
             frame_check,
-            gpu,
+            frame_check_key,
             apps_requested: HashSet::new(),
             search: None,
             profiles: HashMap::new(),
@@ -1231,6 +1236,9 @@ impl RustCord {
     /// once as it was last time, from its snapshot, while the gateway connects.
     fn start_session(&mut self, account: Option<Id>, token: String) {
         self.session += 1;
+        // Command::Login ends the backend's registry loop, so READY starts it
+        // again, also when it's the same account logging in once more.
+        self.registry_for = None;
         self.account = account;
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
@@ -1426,7 +1434,7 @@ impl RustCord {
         match (outcome, self.native_frame) {
             (Outcome::InPlace, false) => {
                 log::info!("window: the graphics driver draws the window in place");
-                self.prefs.frame_checked = self.gpu.clone();
+                self.prefs.frame_checked = self.frame_check_key.clone();
                 self.save_prefs();
             }
             (Outcome::OutOfPlace(x, y), false) => {
@@ -2343,6 +2351,10 @@ impl RustCord {
             Event::Registry(answer) => {
                 let at = Instant::now();
                 for (user, row) in answer.users {
+                    // A slow, older answer doesn't undo a newer one.
+                    if self.registry.get(&user).is_some_and(|(_, then, _)| *then > answer.now) {
+                        continue;
+                    }
                     self.registry.insert(user, (row, answer.now, at));
                 }
             }
@@ -3163,7 +3175,7 @@ impl RustCord {
                     return;
                 }
                 let found = channel.and_then(|c| {
-                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || discord::model::channel_kind::is_forum(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
+                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || discord::model::channel_kind::is_forum(ch.kind) || discord::model::channel_kind::is_voice(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
                 });
                 if let Some(id) = found {
                     self.select_channel(Some(id));
@@ -3613,7 +3625,7 @@ impl RustCord {
             return;
         }
         self.registry_for = Some(me);
-        let (share, invisible) = (self.prefs.share_rustcord, self.store.my_status == "invisible");
+        let (share, invisible) = (self.prefs.share_rustcord, self.registry_invisible());
         // Off, the registry is contacted only once: when you switch it off
         // (to take your badge down), never at start-up.
         let switched_off = restart && self.registry_sent.0 && !share;
@@ -3626,9 +3638,15 @@ impl RustCord {
     /// Going Invisible (or coming back) restarts the registry loop: while
     /// Invisible it says nothing, so the badge doesn't show you online.
     pub fn registry_tick(&mut self) {
-        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.store.my_status == "invisible") {
+        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.registry_invisible()) {
             self.start_registry(true);
         }
+    }
+
+    /// Invisible for the badge's "on RustCord now": the status picked in
+    /// settings counts too, as READY's session status can still say online.
+    fn registry_invisible(&self) -> bool {
+        self.store.my_status == "invisible" || self.store.chosen_status == "invisible"
     }
 
     /// Whether `user` is a RustCord user: since when, and whether they're on
@@ -4455,6 +4473,12 @@ impl RustCord {
         match outcome {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            rencord::ActionOutcome::Translate { from, to, below } => {
+                if let Some(m) = self.store.message(channel, msg) {
+                    let text = m.content.clone();
+                    self.translator.translate(&self.ctx, msg, &text, from.as_deref(), to.as_deref(), below);
+                }
+            }
             _ => {}
         }
     }
@@ -5441,6 +5465,12 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         ("copy", _) => raw.events.push(egui::Event::Copy),
         // `paste`: the clipboard's files or picture attached to the open channel.
         ("paste", _) => dev_action(DevAction::Paste),
+        // `pastetext 5000`: that many characters of text pasted (Ctrl + V).
+        ("pastetext", _) => {
+            let n: usize = rest.trim().parse().unwrap_or(0);
+            let line = "The quick brown fox jumps over the lazy dog.\n";
+            raw.events.push(egui::Event::Paste(line.chars().cycle().take(n).collect()));
+        }
         // `send <text>`: send that (with any attached files) to the open channel.
         ("send", _) => dev_action(DevAction::Send(rest.to_string())),
         // `drop C:\shots\pic.png`: that file dropped onto the window.
@@ -5705,6 +5735,7 @@ impl eframe::App for RustCord {
         self.close_to_tray(ctx);
         self.handle_shortcuts(ctx);
         self.pump_events();
+        self.translator.poll();
         self.invites_tick(ctx);
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
             match action {

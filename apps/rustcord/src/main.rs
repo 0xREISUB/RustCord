@@ -57,6 +57,7 @@ mod svg;
 mod system_fonts;
 mod theme_files;
 mod time_query;
+mod translate;
 mod ui;
 mod updater;
 mod video;
